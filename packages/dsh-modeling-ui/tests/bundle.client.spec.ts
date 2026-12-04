@@ -5,6 +5,9 @@ import * as jsxRuntime from 'react/jsx-runtime'
 import * as react from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+// The Harness web shell seeds ui-primitives as a prebuilt platform singleton via PLATFORM_MODULES.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({}))
+
 import { apply } from '../src/client/index.ts'
 
 function mockClient() {
@@ -15,7 +18,7 @@ function mockClient() {
   const selectPanel = vi.fn()
   const services = {
     connection: { rpc: {} },
-    layout: { selectPanel, panelInfo: { getSnapshot: () => ({ activePanelId: 'modeling.smoke' }) } },
+    layout: { selectPanel, panelInfo: { getSnapshot: () => ({ activePanelId: 'modeling.skills' }) } },
     locale: {
       bind: () => (key: string) => key,
       register(namespace: string) {
@@ -44,7 +47,7 @@ function mockClient() {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
-describe('Phase 0 Client plugin lifecycle', () => {
+describe('Phase 2 Client plugin lifecycle', () => {
   it('mounts and clears the main slot, sidebar, dictionary, styles and navigation twice', async () => {
     const { ctx, registrations, dictionary, listeners, selectPanel } = mockClient()
     const style = 'style[data-plugin="@modeling/dsh-modeling-ui"]'
@@ -79,6 +82,7 @@ describe('Phase 0 Client plugin lifecycle', () => {
       const factoryRequire = vi.fn((id: string) => {
         if (id === 'react') return react
         if (id === 'react/jsx-runtime') return jsxRuntime
+        if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
         throw new Error('Unexpected client dependency: ' + id)
       })
       const result: unknown = entry.factory(factoryRequire)
@@ -86,6 +90,7 @@ describe('Phase 0 Client plugin lifecycle', () => {
       if (pkg === 'ui') {
         expect(factoryRequire).toHaveBeenCalledWith('react')
         expect(factoryRequire).toHaveBeenCalledWith('react/jsx-runtime')
+        expect(factoryRequire).toHaveBeenCalledWith('@deepseek-ai/dsh-client-ui-primitives')
       }
       expect(document.head.querySelector('style[data-plugin^="@modeling/"]')).toBeNull()
     }

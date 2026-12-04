@@ -38,7 +38,7 @@
 | 4 | **可视化注册匹配字段** | 统一命名为 `match`（`(filePath: string, parsedContent?: unknown) => boolean`） | 废弃 `schemaMatcher` |
 | 5 | **`ModelingVisualizerSpec` 归属包** | 归属 `@modeling/dsh-modeling-visualizers`（`src/client/registry.ts`）；`dsh-modeling-protocol` 严禁引用 `React.ComponentType` 等任何 React/DOM 类型 | 禁止在 `dsh-modeling-protocol` 中定义含 React 组件类型的接口 |
 | 6 | **状态与字面量联合成员** | 全部字面量联合成员统一使用 **kebab-case**；工作流挂起状态统一为 `'awaiting-hitl'` | 废弃 `'awaiting_hitl'` 等 snake_case 状态字面量 |
-| 7 | **Skill 运行时标识名** | 代码、工作流定义、测试断言与 `$DSH_HOME/skills/` 目录名一律使用规范 **kebab-case**（如 `requirement-dsl-alignment`、`requirement-external-scenario`、`graphdb-upload`、`relation-inference`）；旧版下划线/驼峰名仅允许出现在 `legacyId` 字段中 | 禁止在运行时引用或目录名中使用 `requirement_dsl_alignment`、`graphdb_upload` 等旧名 |
+| 7 | **Skill 运行时标识名** | 代码、工作流定义、测试断言与 `$DSH_HOME/skills/` 目录名一律使用规范 **kebab-case**（与磁盘预置一致，如 `requirement-dsl-alignment`、`requirement-externalscenario`、`requirement-dialogmap`、`graphdb-upload`、`relation-inference`）；旧版下划线/驼峰名仅允许出现在 `legacyId` 字段中 | 禁止在运行时引用或目录名中使用 `requirement_dsl_alignment`、`graphdb_upload` 等旧名，亦禁止将磁盘真实名误写为 `requirement-external-scenario` / `requirement-dialog-map` |
 | 8 | **错误码常量与 Wire 值** | 在 `dsh-modeling-protocol` 的 `MODELING_ERROR_CODES` 表中以 `UPPER_SNAKE` 常量键枚举，其 wire 值统一遵循 Harness `RemoteError` 规范采用 `modeling/<kebab-case>`（如 `MODELING_ERROR_CODES.ORIGINAL_BASELINE_IMMUTABLE = 'modeling/original-baseline-immutable'`、`MODELING_ERROR_CODES.SKILL_IN_USE = 'modeling/skill-in-use'`） | 禁止散落裸字符串错误码或混用无前缀 wire 码 |
 | 9 | **注释语言与异步清理** | 标识符、错误码、日志键名与 JSDoc 标签使用英文；注释正文可使用简洁中文或英文，同一文件内 MUST 保持统一。严禁裸写 `void reconcile()`，非 `await` 的 Promise MUST 写成 `void p.catch(reportError)` | 禁止裸 `void fn()` 吞异常、禁止混杂中英文风格 |
 | 10 | **`storageDomain` 域名与表名** | 直接采用符合 Harness `UNIT_NAME_RE = /^[a-z][a-z0-9_]*$/` 的小写 `snake_case`：`modeling_skills`（`folders`、`skill_meta`）、`modeling_workflows`（`workflows`、`versions`）、`modeling_workflow_runs`（`runs`）、`modeling_templates`（`templates`）、`modeling_projects`（`projects`）、`modeling_audit`（`records`）；不做“逻辑名/物理名双套映射”；记录内部 JSON 字段维持 camelCase | 废弃 `modeling-*` 连字符域名与 `skillMeta` 驼峰表名；禁止加逻辑/物理双名映射层 |
@@ -140,7 +140,7 @@ modeling-platform/
 | 文档预览 / 右栏 Tab | `@modeling/preview-<kebab>`、`@modeling/tab-<kebab>`（**定型后不得更改**） | `@modeling/tab-rtm` |
 | 资源 URI | `dsh-resource://modeling/<kind>/...`（**定型后保持稳定**） | `dsh-resource://modeling/workflow-run/<runId>` |
 | 错误码 | 常量键 `UPPER_SNAKE`，wire 值 `modeling/<kebab-case>`，集中于 `MODELING_ERROR_CODES` | `ORIGINAL_BASELINE_IMMUTABLE` → `'modeling/original-baseline-immutable'` |
-| 物理 Skill 名 | MUST 匹配 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`，旧名仅存 `legacyId` | `requirement-external-scenario` |
+| 物理 Skill 名 | MUST 匹配 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`，旧名仅存 `legacyId` | `requirement-externalscenario` |
 | 字面量联合成员 | 统一 kebab-case | `'manual-rollback'`、`'awaiting-hitl'` |
 | `ctx.effect` 标签 | `'<area>: <what>'` | `'modeling-skills: native catalog sync'` |
 | 有意未使用变量 | 加 `_` 前缀 | `_signal` |
@@ -256,7 +256,7 @@ dsh --profile web --dump-config
 | **REG-03** | Phase 4 | 未经 Root Session 显式授权直接触发 `graphdb-upload` 或 `relation-inference` 时 fail-closed 拒绝，零外部 HTTP 请求 |
 | **REG-04** | Phase 4 | `'awaiting-hitl'` 挂起期间重启 Host 后自动恢复授权卡片，批准后从检查点续跑并落盘 `modeling_audit` |
 | **REG-05** | Phase 4 | `ForEach` 并行 10 项功能时严格受信号量池控并发，零 `ACTIVATION_LIMIT_REACHED`，单点失败可独立重试 |
-| **REG-06** | Phase 2 | 导入下划线/驼峰旧版 Skill ZIP（如 `requirement_externalScenario.zip`）自动规范化落盘 `$DSH_HOME/skills/requirement-external-scenario/`，原生 `ctx.skills.list()` 可见 |
+| **REG-06** | Phase 2 | 导入下划线/驼峰旧版 Skill ZIP（如 `requirement_externalScenario.zip`）优先按 `builtin-contracts` `legacyId` 映射落盘 `$DSH_HOME/skills/requirement-externalscenario/`（未知旧包回落通用 `normalizeToKebabName`），原生 `ctx.skills.list()` 可见 |
 | **REG-07** | Phase 6 | 本地模型/TTL 产生新快照未上传 GraphDB 时，图谱视图与查询/推理模板准确提示版本漂移 |
 | **REG-08** | Phase 1 | 单功能版本回滚先自动生成 `manual-rollback` 保护快照，经 `writeFileAtomic` 仅恢复目标功能且不污染原文基线 |
 

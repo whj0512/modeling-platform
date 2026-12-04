@@ -5,7 +5,11 @@ import { auditRecordSchema } from './audit.ts'
 import { identifierSchema, jsonObjectSchema, jsonRowsSchema, resultSchema } from './common.ts'
 import { baselineIdSchema, projectIdSchema, runIdSchema, snapshotIdSchema, workflowIdSchema } from './identities.ts'
 import { graphdbConfigSchema, graphdbSyncStatusSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotDiffResultSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
-import { skillFolderRecordSchema, skillMetaRecordSchema, skillNameSchema, skillRelationSchema } from './skills.ts'
+import { skillDetailSchema, skillRelationGraphSchema } from './skill-views.ts'
+import {
+  skillDeleteTargetSchema, skillFolderNameSchema, skillFolderRecordSchema, skillImportPreviewSchema, skillMetaRecordSchema,
+  skillNameSchema, skillRelationSchema, skillTreeSnapshotSchema,
+} from './skills.ts'
 import { promptTemplateSpecSchema, templateCompileDraftSchema } from './templates.ts'
 import { hitlScopeSchema, pendingHitlSchema, workflowDefinitionSchema, workflowRecordSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
 
@@ -30,29 +34,28 @@ const resourceDiff = z.strictObject({
   projectId: projectIdSchema, left: relativePathSchema, right: relativePathSchema, mode: z.enum(['chunks', 'text']),
 }).readonly()
 
-const skillTree = z.strictObject({
-  folders: z.array(skillFolderRecordSchema).readonly(),
-  skillMeta: z.array(skillMetaRecordSchema).readonly(),
-}).readonly()
-
-/** Unary endpoint registry. Phase 0 installs only the ping handler. */
+/** Unary endpoints owned by modeling. */
 export const MODELING_RPC_ENDPOINTS = {
   'modeling.ping': endpoint(empty, z.strictObject({ message: z.literal('pong') }).readonly()),
-  'modeling.skills.getTreeSnapshot': endpoint(empty, skillTree),
+  'modeling.skills.getTreeSnapshot': endpoint(empty, skillTreeSnapshotSchema),
   'modeling.skills.createFolder': endpoint(z.strictObject({
-    parentId: identifierSchema.nullable(), name: z.string().min(1), description: z.string().optional(),
+    parentId: identifierSchema.nullable(), name: skillFolderNameSchema, description: z.string().optional(),
   }).readonly(), skillFolderRecordSchema),
-  'modeling.skills.renameFolder': endpoint(folder.unwrap().extend({ name: z.string().min(1) }).readonly(), skillFolderRecordSchema),
+  'modeling.skills.renameFolder': endpoint(folder.unwrap().extend({ name: skillFolderNameSchema }).readonly(), skillFolderRecordSchema),
   'modeling.skills.deleteFolder': endpoint(folder, done),
   'modeling.skills.moveSkill': endpoint(skill.unwrap().extend(folder.unwrap().shape).readonly(), skillMetaRecordSchema),
-  'modeling.skills.getDetail': endpoint(skill, skillMetaRecordSchema),
+  'modeling.skills.getDetail': endpoint(skill, skillDetailSchema),
   'modeling.skills.readPackageFile': endpoint(skill.unwrap().extend({ path: relativePathSchema }).readonly(), z.strictObject({ content: z.string() }).readonly()),
-  'modeling.skills.getRelationGraph': endpoint(empty, z.strictObject({ nodes: jsonRowsSchema, edges: jsonRowsSchema }).readonly()),
+  'modeling.skills.getRelationGraph': endpoint(empty, skillRelationGraphSchema),
   'modeling.skills.setCustomRelations': endpoint(skill.unwrap().extend({ customRelations: z.array(skillRelationSchema).readonly() }).readonly(), skillMetaRecordSchema),
-  'modeling.skills.inspectDeleteImpact': endpoint(skill, z.array(workflowRecordSchema).readonly()),
+  'modeling.skills.inspectDeleteImpact': endpoint(skillDeleteTargetSchema, z.array(workflowRecordSchema).readonly()),
   'modeling.skills.archiveSkill': endpoint(skill, skillMetaRecordSchema),
   'modeling.skills.restoreSkill': endpoint(skill, skillMetaRecordSchema),
   'modeling.skills.deleteSkill': endpoint(skill, done),
+  'modeling.skills.commitImport': endpoint(z.strictObject({
+    importId: identifierSchema, overwrite: z.boolean(),
+  }).readonly(), skillMetaRecordSchema),
+  'modeling.skills.cancelImport': endpoint(z.strictObject({ importId: identifierSchema }).readonly(), done),
   'modeling.templates.list': endpoint(empty, z.array(promptTemplateSpecSchema).readonly()),
   'modeling.templates.resolveAutoContext': endpoint(workspace, jsonObjectSchema),
   'modeling.templates.compilePreview': endpoint(templateCompileDraftSchema, prompt),
@@ -107,13 +110,13 @@ export const heartbeatSchema = z.strictObject({ count: z.int().nonnegative() }).
 /** Exact authenticated stream routes owned by modeling. */
 export const MODELING_STREAM_ROUTES = {
   '/api/modeling/stream/heartbeat': resultSchema(heartbeatSchema),
-  '/api/modeling/stream/skills': resultSchema(skillTree),
+  '/api/modeling/stream/skills': resultSchema(skillTreeSnapshotSchema),
   '/api/modeling/stream/resource': resultSchema(z.union([workflowRunCheckpointSchema, jsonObjectSchema])),
   '/api/modeling/stream/hitl': resultSchema(z.array(pendingHitlSchema).readonly()),
 } as const
 
 /** Exact authenticated upload routes owned by modeling. */
 export const MODELING_UPLOAD_ROUTES = {
-  '/api/modeling/upload/skill-zip': resultSchema(skillMetaRecordSchema),
+  '/api/modeling/upload/skill-zip': resultSchema(skillImportPreviewSchema),
   '/api/modeling/upload/baseline-doc': resultSchema(projectBaselineSchema),
 } as const

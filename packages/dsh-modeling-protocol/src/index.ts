@@ -2,6 +2,7 @@
 export * from './common.ts'
 export * from './identities.ts'
 export * from './skills.ts'
+export * from './skill-views.ts'
 export * from './workflows.ts'
 export * from './templates.ts'
 export * from './projects.ts'

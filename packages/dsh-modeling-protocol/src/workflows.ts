@@ -67,6 +67,8 @@ export const workflowRecordSchema = z.strictObject({
   latestPublishedVersion: z.string().min(1).optional(),
   updatedAt: timestampSchema,
 }).readonly()
+/** Durable workflow catalog metadata. */
+export type WorkflowRecord = z.infer<typeof workflowRecordSchema>
 
 /** A draft or immutable published workflow graph. */
 export const workflowDefinitionSchema = z.strictObject({

@@ -1,3 +1,7 @@
+# The catalog reads the native global registry, while the model tool stays preset-scoped.
+- id: skill-filesystem
+  disabled: false
+
 - insert:
     - id: modeling-core
       name: '@modeling/dsh-modeling-core'

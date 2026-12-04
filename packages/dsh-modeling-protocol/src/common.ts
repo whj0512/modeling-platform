@@ -14,6 +14,7 @@ export const MODELING_ERROR_CODES = {
   INTERNAL: 'modeling/internal',
   ORIGINAL_BASELINE_IMMUTABLE: 'modeling/original-baseline-immutable',
   SKILL_IN_USE: 'modeling/skill-in-use',
+  ZIP_SLIP_REJECTED: 'modeling/zip-slip-rejected',
   AUTHORIZATION_REQUIRED: 'modeling/authorization-required',
 } as const
 
