@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib",
+    "tsBuildInfoFile": "lib/build.tsbuildinfo",
+    "lib": [
+      "ES2024",
+      "ESNext.Disposable"
+    ]
+  },
+  "include": [
+    "src"
+  ]
+}

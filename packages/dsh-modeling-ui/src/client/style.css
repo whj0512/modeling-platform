@@ -1,0 +1,37 @@
+.modeling-smoke {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(1.25rem, 5vw, 3.5rem);
+}
+
+.modeling-smoke h1 {
+  margin-block: 0 1.5rem;
+}
+
+.modeling-smoke dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: .65rem 1.5rem;
+  margin-block: 0 1.5rem;
+}
+
+.modeling-smoke dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.modeling-smoke button {
+  padding: .4rem .75rem;
+  border: 1px solid currentColor;
+  border-radius: .5rem;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.modeling-smoke button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}

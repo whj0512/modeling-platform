@@ -1,0 +1,23 @@
+{
+  "version": "0.1.0",
+  "type": "module",
+  "name": "@modeling/dsh-modeling-bundle",
+  "description": "DeepSeek Harness modeling platform plugin bundle",
+  "exports": {
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@modeling/dsh-modeling-core": "workspace:*",
+    "@modeling/dsh-modeling-ui": "workspace:*",
+    "@modeling/dsh-modeling-visualizers": "workspace:*"
+  }
+}

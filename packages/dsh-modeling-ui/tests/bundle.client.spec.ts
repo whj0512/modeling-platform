@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+/** Exercises lazy factory materialization and reversible Client plugin registration. */
+import { Context } from '@deepseek-ai/cordis'
+import * as jsxRuntime from 'react/jsx-runtime'
+import * as react from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { apply } from '../src/client/index.ts'
+
+function mockClient() {
+  const ctx = new Context()
+  const registrations = new Set<string>()
+  const dictionary = new Set<string>()
+  const listeners = new Set<string>()
+  const selectPanel = vi.fn()
+  const services = {
+    connection: { rpc: {} },
+    layout: { selectPanel, panelInfo: { getSnapshot: () => ({ activePanelId: 'modeling.smoke' }) } },
+    locale: {
+      bind: () => (key: string) => key,
+      register(namespace: string) {
+        dictionary.add(namespace)
+        return () => { dictionary.delete(namespace) }
+      },
+    },
+    slots: {
+      inject(slot: string, install: () => () => void) {
+        listeners.add(slot)
+        const dispose = install()
+        return () => {
+          dispose()
+          listeners.delete(slot)
+        }
+      },
+      register(options: { readonly name: string }) {
+        registrations.add(options.name)
+        return () => { registrations.delete(options.name) }
+      },
+    },
+  }
+  for (const [key, value] of Object.entries(services)) ctx.reflect.provide(key, value)
+  return { ctx, registrations, dictionary, listeners, selectPanel }
+}
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+describe('Phase 0 Client plugin lifecycle', () => {
+  it('mounts and clears the main slot, sidebar, dictionary, styles and navigation twice', async () => {
+    const { ctx, registrations, dictionary, listeners, selectPanel } = mockClient()
+    const style = 'style[data-plugin="@modeling/dsh-modeling-ui"]'
+    for (let round = 0; round < 2; round++) {
+      const fiber = ctx.plugin(apply)
+      await fiber.await()
+      expect([...registrations]).toEqual(['main', 'sidebar.panellist'])
+      expect([...dictionary]).toEqual(['modeling'])
+      expect(document.head.querySelectorAll(style)).toHaveLength(1)
+      await fiber.dispose()
+      expect(registrations.size).toBe(0)
+      expect(dictionary.size).toBe(0)
+      expect(listeners.size).toBe(0)
+      expect(selectPanel).toHaveBeenLastCalledWith(null)
+      expect(document.head.querySelectorAll(style)).toHaveLength(0)
+    }
+  })
+
+  it('loads the built client bundles through the injected lazy factory', async () => {
+    const load = vi.fn<(entry: {
+      readonly id: string
+      factory(resolveModule: (id: string) => unknown): unknown
+    }) => void>()
+    vi.stubGlobal('__ModuleLoader__', { load })
+
+    for (const pkg of ['ui', 'visualizers']) {
+      const file = new URL('../../dsh-modeling-' + pkg + '/lib/client.js', import.meta.url)
+      await import(file.href)
+      const entry = load.mock.lastCall?.[0]
+      if (entry === undefined) throw new Error('Missing Client factory')
+      expect(entry.id).toBe('@modeling/dsh-modeling-' + pkg)
+      const factoryRequire = vi.fn((id: string) => {
+        if (id === 'react') return react
+        if (id === 'react/jsx-runtime') return jsxRuntime
+        throw new Error('Unexpected client dependency: ' + id)
+      })
+      const result: unknown = entry.factory(factoryRequire)
+      expect(result === null || typeof result !== 'object' ? undefined : typeof Reflect.get(result, 'apply')).toBe('function')
+      if (pkg === 'ui') {
+        expect(factoryRequire).toHaveBeenCalledWith('react')
+        expect(factoryRequire).toHaveBeenCalledWith('react/jsx-runtime')
+      }
+      expect(document.head.querySelector('style[data-plugin^="@modeling/"]')).toBeNull()
+    }
+  })
+})

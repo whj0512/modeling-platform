@@ -1,0 +1,7 @@
+- insert:
+    - id: modeling-core
+      name: '@modeling/dsh-modeling-core'
+    - id: modeling-ui
+      name: '@modeling/dsh-modeling-ui'
+    - id: modeling-visualizers
+      name: '@modeling/dsh-modeling-visualizers'

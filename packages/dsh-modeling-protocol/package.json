@@ -1,0 +1,24 @@
+{
+  "version": "0.1.0",
+  "type": "module",
+  "name": "@modeling/dsh-modeling-protocol",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/**/*.js",
+    "lib/**/*.d.ts"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.check.json",
+    "build": "tsc -b",
+    "test": "node ../../scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "zod": "^4.4.3"
+  }
+}

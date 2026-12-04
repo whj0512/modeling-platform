@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.base.client.json",
+  "compilerOptions": {
+    "composite": false,
+    "incremental": false,
+    "noEmit": true,
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@modeling/dsh-modeling-protocol": [
+        "./packages/dsh-modeling-protocol/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "packages/*/src",
+    "packages/*/tests",
+    "scripts/*.ts",
+    "vitest.config.ts"
+  ]
+}
