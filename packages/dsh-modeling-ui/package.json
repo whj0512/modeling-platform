@@ -11,7 +11,11 @@
       "types": "./lib/client/index.d.ts",
       "default": "./lib/client.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client/transport": {
+      "types": "./lib/client/transport/client.d.ts",
+      "default": "./lib/client/transport/client.js"
+    }
   },
   "files": [
     "lib/**/*.js",

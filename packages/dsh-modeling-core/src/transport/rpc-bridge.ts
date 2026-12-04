@@ -1,14 +1,16 @@
 /** Host transport through the authenticated Harness Connection registries. */
 import type { Context } from '@deepseek-ai/cordis'
-import type { ConnectionRpcHandler, HostConnectionHandle, PeerScope } from '@deepseek-ai/dsh-client-connection'
+import { clientRequestSchema, RpcId } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionRpcResult, HostConnectionHandle, PeerScope, ServerResponse } from '@deepseek-ai/dsh-client-connection'
 import {
-  MODELING_ERROR_CODES, MODELING_RPC_ENDPOINTS, MODELING_STREAM_ROUTES,
+  MODELING_ERROR_CODES, MODELING_RPC_ENDPOINTS, MODELING_STREAM_ROUTES, MODELING_UPLOAD_ROUTES,
   failureResultSchema, modelingFailureSchema,
 } from '@modeling/dsh-modeling-protocol'
 import type { ModelingRpcEndpoint, ModelingRpcRequest, ModelingRpcResult, Result } from '@modeling/dsh-modeling-protocol'
 
 // Host exceptions can carry extra fields that do not belong on the wire.
 const businessFailureSchema = modelingFailureSchema.unwrap().strip().readonly()
+const invalidRequestId = RpcId('invalid-request')
 
 type SuccessfulValue<Name extends ModelingRpcEndpoint> = Extract<ModelingRpcResult<Name>, { ok: true }>['value']
 type Validation<T> = { readonly success: true; readonly data: T }
@@ -16,6 +18,9 @@ type Validation<T> = { readonly success: true; readonly data: T }
 const requests: {
   readonly [Name in ModelingRpcEndpoint]: { readonly request: { safeParse(input: unknown): Validation<ModelingRpcRequest<Name>> } }
 } = MODELING_RPC_ENDPOINTS
+
+type UploadPath = keyof typeof MODELING_UPLOAD_ROUTES
+type UploadValue<Path extends UploadPath> = Extract<ReturnType<(typeof MODELING_UPLOAD_ROUTES)[Path]['parse']>, { ok: true }>['value']
 
 type StreamPath = keyof typeof MODELING_STREAM_ROUTES
 type StreamHandler = (
@@ -39,30 +44,18 @@ function failure(
   })
 }
 
-/** One Host-owned RPC namespace and a factory for exact authenticated SSE routes. */
+function rpcResponse(rpcId: RpcId, result: ConnectionRpcResult<unknown>): Response {
+  return Response.json({ type: 'server-response', rpcId, result } satisfies ServerResponse)
+}
+
+/** Registers exact RPC and SSE routes on the authenticated Harness API. */
 export class ModelingHostTransport {
-  private readonly handlers = new Map<string, ConnectionRpcHandler>()
-
   /**
-   * Connects the modeling namespace to the owning Host plugin.
+   * Binds the transport to the owning Host plugin.
    * @param ctx - plugin Context used as the lifecycle owner.
-   * @param connection - Harness authenticated RPC and Fetch registries.
+   * @param connection - native exact Fetch registry and browser Peer.
    */
-  constructor(private readonly ctx: Context, private readonly connection: Pick<HostConnectionHandle, 'rpc' | 'fetch'>) {}
-
-  /**
-   * Attaches the modeling RPC interceptor to the owning scope.
-   * @returns a disposer that removes the interceptor.
-   */
-  mount(): () => Promise<void> {
-    return this.ctx.effect(() => this.connection.rpc.intercept('/api', endpoint => endpoint.startsWith('modeling.'),
-      async (endpoint, payload, signal, peer) => {
-        const handler = this.handlers.get(endpoint)
-        return handler === undefined
-          ? failure('NOT_FOUND', 'Modeling endpoint unavailable')
-          : handler(endpoint, payload, signal, peer)
-      }), 'modeling-core: RPC interceptor')
-  }
+  constructor(private readonly ctx: Context, private readonly connection: Pick<HostConnectionHandle, 'fetch' | 'browserPeer'>) {}
 
   /**
    * Registers and validates a unary request and response on the owning Host.
@@ -77,25 +70,91 @@ export class ModelingHostTransport {
       context: { readonly signal: AbortSignal; readonly peer: PeerScope },
     ) => Promise<SuccessfulValue<Name>>,
   ): () => Promise<void> {
-    return this.ctx.effect(() => {
-      if (this.handlers.has(name)) throw new Error(`Duplicate modeling endpoint: ${name}`)
-      this.handlers.set(name, async (_endpoint, payload, signal, peer) => {
+    return this.ctx.effect(() => this.connection.fetch.register({
+      path: `/api/${name}`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+        if (mediaType !== 'application/json') {
+          return new Response('content type must be application/json', { status: 415 })
+        }
+
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch (_error) {
+          return new Response('body is not JSON', { status: 400 })
+        }
+
+        const envelope = clientRequestSchema.safeParse(body)
+        if (!envelope.success) {
+          const rawId = typeof body === 'object' && body !== null && 'rpcId' in body ? body.rpcId : undefined
+          const rpcId = typeof rawId === 'string' ? RpcId(rawId) : invalidRequestId
+          return rpcResponse(rpcId, failure('INVALID_INPUT', 'Invalid client-request message', envelope.error.issues))
+        }
+
+        const { rpcId, method, payload } = envelope.data
+        if (method !== name) return rpcResponse(rpcId, failure('INVALID_INPUT', 'Request method does not match endpoint'))
+
         const parsed = requests[name].request.safeParse(payload)
-        if (!parsed.success) return failure('INVALID_INPUT', 'Invalid modeling request', parsed.error.issues)
+        if (!parsed.success) return rpcResponse(rpcId, failure('INVALID_INPUT', 'Invalid modeling request', parsed.error.issues))
+
+        const { signal } = request
         try {
           signal.throwIfAborted()
-          const value = await handler(parsed.data, { signal, peer })
+          const value = await handler(parsed.data, { signal, peer: this.connection.browserPeer })
           signal.throwIfAborted()
-          return MODELING_RPC_ENDPOINTS[name].response.parse({ ok: true, value })
+          const result = MODELING_RPC_ENDPOINTS[name].response.parse({ ok: true, value })
+          return rpcResponse(rpcId, result)
         } catch (error) {
           const known = businessFailureSchema.safeParse(error)
-          if (known.success) return { ok: false, error: known.data }
+          if (known.success) return rpcResponse(rpcId, { ok: false, error: known.data })
           if (!signal.aborted) this.ctx.logger.error('Modeling RPC failed', { endpoint: name, error })
-          return failure('INTERNAL', 'Modeling request failed')
+          return rpcResponse(rpcId, failure('INTERNAL', 'Modeling request failed'))
         }
+      },
+    }), `modeling-core: RPC endpoint ${name}`)
+  }
+
+  /**
+   * Installs an authenticated streaming upload route and bounds it to plugin lifetime.
+   * @param path - protocol-owned exact upload route.
+   * @param handler - backpressured binary request consumer.
+   * @returns the owning route disposer.
+   */
+  registerUpload<Path extends UploadPath>(
+    path: Path, handler: (request: Request, signal: AbortSignal) => Promise<UploadValue<Path>>,
+  ): () => Promise<void> {
+    return this.ctx.effect(() => {
+      const lifetime = new AbortController()
+      const dispose = this.connection.fetch.register({
+        path, methods: ['POST'], requestBody: 'streaming',
+        fetch: async (request) => {
+          const signal = AbortSignal.any([request.signal, lifetime.signal])
+          try {
+            signal.throwIfAborted()
+            const value = await handler(request, signal)
+            return Response.json(MODELING_UPLOAD_ROUTES[path].parse({ ok: true, value }))
+          } catch (error) {
+            const known = businessFailureSchema.safeParse(error)
+            if (known.success) {
+              const status = known.data.code === MODELING_ERROR_CODES.NOT_FOUND ? 404
+                : known.data.code === MODELING_ERROR_CODES.CONFLICT ? 409 : 400
+              return Response.json({ ok: false, error: known.data }, { status })
+            }
+            if (!signal.aborted) this.ctx.logger.error('Modeling upload failed', { path, error })
+            return Response.json(failure('INTERNAL', 'Modeling upload failed'), { status: 500 })
+          } finally {
+            if (request.body !== null && !request.body.locked) await request.body.cancel()
+          }
+        },
       })
-      return () => { this.handlers.delete(name) }
-    }, `modeling-core: RPC endpoint ${name}`)
+      return async () => {
+        lifetime.abort()
+        await dispose()
+      }
+    }, `modeling-core: upload route ${path}`)
   }
 
   /**

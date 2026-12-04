@@ -33,7 +33,7 @@
 | # | 冲突 / 待决项 | 最终统一标准（唯一真源） | 废弃写法（MUST NOT 使用） |
 | :--- | :--- | :--- | :--- |
 | 1 | **工作流对话卡片机制** | 使用标准 `modeling_run_workflow` 工具调用 + `tool.call.toolview`（`key: 'modeling_run_workflow'`）+ `modeling_workflow_runs` 存储域 + `dsh-resource://modeling/workflow-run/<runId>` 资源流 | 禁止自定义 Session 事件 `modeling-workflow/*`、禁止 `conversation.chat.node` 工作流事件定义、禁止 `appendPluginRecord()` |
-| 2 | **Host-Client 传输层** | 统一通过 `ModelingHostTransport` / `ModelingClientTransport` 抽象；独立仓默认走 `ctx.connection.rpc.intercept('/api', ...)` + `ctx.connection.fetch`（SSE 与流式上传）；Typert `@Remote` + `ctx.remote.$mount` 仅作为后续合入 Harness 仓内时的可选底层实现 | 禁止 UI/资源层耦合具体传输或直接调用 `fetch()` |
+| 2 | **Host-Client 传输层** | 统一通过 `ModelingHostTransport` / `ModelingClientTransport` 抽象；独立仓一元 RPC 按端点通过 `ctx.connection.fetch.register({ path: '/api/<endpoint>', methods: ['POST'], requestBody: 'buffered', ... })` 承载标准 `ClientRequest`/`ServerResponse` 信封（客户端保持调用 `ctx.connection.rpc.call('/api', endpoint, payload, signal)`），SSE 与流式上传同走 `ctx.connection.fetch` 精确路由；Typert `@Remote` + `ctx.remote.$mount` 仅作为后续合入 Harness 仓内时的可选底层实现 | 禁止调用 `ctx.connection.rpc.intercept('/api', ...)`（已被 `TypertGateway` 独占）；禁止 `ctx.connection.rpc.handle('/modeling', ...)`（强耦 `webServer` 且绕过 `/api` waterfall）；禁止 UI/资源层耦合具体传输或直接调用 `fetch()` |
 | 3 | **模板编译发送 RPC** | 统一命名为 `modeling.templates.compileAndPreparePrompt` | 废弃 `compileAndDispatch` |
 | 4 | **可视化注册匹配字段** | 统一命名为 `match`（`(filePath: string, parsedContent?: unknown) => boolean`） | 废弃 `schemaMatcher` |
 | 5 | **`ModelingVisualizerSpec` 归属包** | 归属 `@modeling/dsh-modeling-visualizers`（`src/client/registry.ts`）；`dsh-modeling-protocol` 严禁引用 `React.ComponentType` 等任何 React/DOM 类型 | 禁止在 `dsh-modeling-protocol` 中定义含 React 组件类型的接口 |
@@ -155,7 +155,7 @@ modeling-platform/
 7. **可选字段**：在 `exactOptionalPropertyTypes` 下，可选属性 MUST NOT 显式赋 `undefined`，缺省时直接省略该键。
 
 ### 5.4 Cordis 插件与生命周期规则
-1. **所有注册均为副作用**：Slot、Tab、DocumentPreview、Resource、Tool、Guard、事件监听、StorageDomain、RPC intercept、fetch 路由、`<style>` 注入，MUST 全部写在 `ctx.effect(() => dispose, '<area>: <what>')` 中并返回准确注销函数。
+1. **所有注册均为副作用**：Slot、Tab、DocumentPreview、Resource、Tool、Guard、事件监听、StorageDomain、Fetch 路由（含一元 RPC / SSE / 上传）、`<style>` 注入，MUST 全部写在 `ctx.effect(() => dispose, '<area>: <what>')` 中并返回准确注销函数。
 2. **存储句柄所有权**：打开 `storageDomain` 后 MUST 在同一 effect 清理函数调用 `domain.close()`；每个领域仅允许唯一 Host 进程持有写句柄。
 3. **扩展服务声明**：`ctx.modelingWorkflows`、`ctx.modelingVisualizers`、`ctx.modelingDomainPacks` MUST 通过 `declare module '@deepseek-ai/cordis'` 合并进 `Context` 并附 JSDoc；`register()` MUST 返回幂等注销函数。
 4. **显式注入**：MUST 声明 `inject`，MUST NOT 运行时临时探测必需服务是否存在。
@@ -220,7 +220,7 @@ modeling-platform/
 | Lint（oxlint） | 复用 Harness `.oxlintrc.json` 规则集，必开 `no-explicit-any`、`no-floating-promises`、`no-misused-promises`、`no-implied-eval`、`no-unsafe-*`、`ban-ts-comment`、`prefer-const`、`no-restricted-properties(crypto.randomUUID)` |
 | 包边界禁令 | `no-restricted-imports`：`protocol` 禁 `node:*`/`react`；`core` 禁 `react`/DOM；全仓禁 `simple-git`/`isomorphic-git`/`nodegit`；`ui`/`visualizers` 组件目录通过 `no-restricted-globals` 禁直接调用 `fetch` |
 | 格式与空白 | `.editorconfig` + 提交前空白/换行检查 |
-| 红线扫描脚本 | `scripts/verify-invariants.ts`：扫描禁止调用（`appendPluginRecord`、`$on(`、`eval(`、`new Function`、禁用 Slot key、未包在 `ctx.effect` 中的 `.register(` 等） |
+| 红线扫描脚本 | `scripts/verify-invariants.ts`：扫描禁止调用（`appendPluginRecord`、`rpc.intercept(`、`$on(`、`eval(`、`new Function`、禁用 Slot key、未包在 `ctx.effect` 中的 `.register(` 等） |
 
 ---
 

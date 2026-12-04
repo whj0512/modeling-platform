@@ -58,7 +58,7 @@ function verifySource(path: string, content: string, role: string): void {
     if (ts.isCallExpression(node)) {
       const member = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : node.expression.getText()
       const target = node.expression.getText()
-      if (forbiddenCalls.has(member)) report('Forbidden call ' + target)
+      if (forbiddenCalls.has(member) || target.endsWith('.rpc.intercept')) report('Forbidden call ' + target)
       const service = cordisServicePattern.exec(target)?.[1] ?? ''
       const registration = registrationCalls.has(member) && (cordisServices.has(service) || service.startsWith('modeling'))
       if ((registration || target === 'ctx.on') && !inEffect(node)) {

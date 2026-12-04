@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { auditRecordSchema } from './audit.ts'
 import { identifierSchema, jsonObjectSchema, jsonRowsSchema, resultSchema } from './common.ts'
 import { baselineIdSchema, projectIdSchema, runIdSchema, snapshotIdSchema, workflowIdSchema } from './identities.ts'
-import { graphdbConfigSchema, graphdbSyncRecordSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
+import { graphdbConfigSchema, graphdbSyncStatusSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotDiffResultSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
 import { skillFolderRecordSchema, skillMetaRecordSchema, skillNameSchema, skillRelationSchema } from './skills.ts'
 import { promptTemplateSpecSchema, templateCompileDraftSchema } from './templates.ts'
 import { hitlScopeSchema, pendingHitlSchema, workflowDefinitionSchema, workflowRecordSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
@@ -24,6 +24,7 @@ const workspace = z.strictObject({ workspaceRoot: z.string().min(1) }).readonly(
 const prompt = z.strictObject({ prompt: z.string(), warnings: z.array(z.string()).readonly() }).readonly()
 const diff = z.strictObject({
   projectId: projectIdSchema, leftId: snapshotIdSchema, rightId: snapshotIdSchema, relPath: relativePathSchema.optional(),
+  relPathPrefix: relativePathSchema.optional(),
 }).readonly()
 const resourceDiff = z.strictObject({
   projectId: projectIdSchema, left: relativePathSchema, right: relativePathSchema, mode: z.enum(['chunks', 'text']),
@@ -77,19 +78,15 @@ export const MODELING_RPC_ENDPOINTS = {
   'modeling.projects.updateGraphdbConfig': endpoint(project.unwrap().extend({ graphdbConfig: graphdbConfigSchema }).readonly(), modelingProjectRecordSchema),
   'modeling.projects.registerReadonlyBaseline': endpoint(project.unwrap().extend({
     baselineId: baselineIdSchema, paths: z.array(relativePathSchema).min(1).readonly(),
+    sourcePaths: z.array(relativePathSchema).readonly().optional(),
   }).readonly(), modelingProjectRecordSchema),
   'modeling.projects.listBaselines': endpoint(project, z.array(projectBaselineSchema).readonly()),
-  'modeling.projects.switchBaseline': endpoint(project.unwrap().extend({ baselineId: baselineIdSchema }).readonly(), modelingProjectRecordSchema),
+  'modeling.projects.switchBaseline': endpoint(project.unwrap().extend({ baselineId: baselineIdSchema, sessionId: z.string().min(1).optional() }).readonly(), modelingProjectRecordSchema),
   'modeling.projects.listSnapshots': endpoint(project.unwrap().extend({ featureDir: relativePathSchema.optional() }).readonly(), z.array(projectSnapshotManifestSchema).readonly()),
   'modeling.projects.createSnapshot': endpoint(project.unwrap().extend({ trigger: snapshotTriggerSchema, scope: snapshotScopeSchema }).readonly(), projectSnapshotManifestSchema),
-  'modeling.projects.diffSnapshots': endpoint(diff, z.strictObject({
-    added: z.array(relativePathSchema).readonly(), removed: z.array(relativePathSchema).readonly(),
-    modified: z.array(relativePathSchema).readonly(), document: jsonObjectSchema.optional(),
-  }).readonly()),
-  'modeling.projects.rollbackSnapshot': endpoint(project.unwrap().extend({ snapshotId: snapshotIdSchema, scope: snapshotScopeSchema }).readonly(), projectSnapshotManifestSchema),
-  'modeling.projects.getGraphdbSyncStatus': endpoint(project, z.strictObject({
-    status: z.enum(['synced', 'stale', 'never-synced']), syncRecord: graphdbSyncRecordSchema.optional(),
-  }).readonly()),
+  'modeling.projects.diffSnapshots': endpoint(diff, snapshotDiffResultSchema),
+  'modeling.projects.rollbackSnapshot': endpoint(project.unwrap().extend({ snapshotId: snapshotIdSchema, scope: snapshotScopeSchema, sessionId: z.string().min(1).optional() }).readonly(), projectSnapshotManifestSchema),
+  'modeling.projects.getGraphdbSyncStatus': endpoint(project, graphdbSyncStatusSchema),
   'modeling.projects.listAuditRecords': endpoint(project.unwrap().extend({ limit: z.int().positive().optional() }).readonly(), z.array(auditRecordSchema).readonly()),
   'modeling.artifacts.getRtmSnapshot': endpoint(project.unwrap().extend({ feature: relativePathSchema.optional() }).readonly(), jsonObjectSchema),
   'modeling.artifacts.getProjectGraphSnapshot': endpoint(project, jsonObjectSchema),
