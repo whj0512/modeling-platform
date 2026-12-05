@@ -1,6 +1,7 @@
 /** Owns project and audit domain records and serializes changes to each workspace. */
 import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { auditIdSchema, projectIdSchema } from '@modeling/dsh-modeling-protocol'
 import type { AuditRecord, GraphdbSyncRecord, GraphdbSyncStatus, ModelingProjectRecord, ProjectId } from '@modeling/dsh-modeling-protocol'
@@ -20,7 +21,7 @@ export class ModelingProjectService {
    */
   constructor(
     private readonly projects: Pick<KvTable<ProjectId, ModelingProjectRecord>, 'get' | 'put' | 'entries'>,
-    private readonly audit: Pick<KvTable<AuditRecord['auditId'], AuditRecord>, 'put' | 'entries'>,
+    private readonly audit: Pick<KvTable<AuditRecord['auditId'], AuditRecord>, 'get' | 'put' | 'entries'>,
   ) {}
 
   /**
@@ -150,9 +151,16 @@ export class ModelingProjectService {
   /**
    * Appends a new audited outcome.
    * @param record - operation metadata and outcome.
+   * @param identity - stable audit identifier for retried decisions.
    */
-  async appendAudit(record: Omit<AuditRecord, 'recordSchemaVersion' | 'auditId' | 'timestamp'>): Promise<void> {
-    const auditId = auditIdSchema.parse('audit-' + randomBytes(16).toString('hex'))
+  async appendAudit(record: Omit<AuditRecord, 'recordSchemaVersion' | 'auditId' | 'timestamp'>, identity?: AuditRecord['auditId']): Promise<void> {
+    const auditId = identity ?? auditIdSchema.parse('audit-' + randomBytes(16).toString('hex'))
+    const existing = this.audit.get(auditId)
+    if (existing !== undefined) {
+      const { recordSchemaVersion: _schema, auditId: _id, timestamp: _timestamp, ...previous } = existing
+      if (!isDeepStrictEqual(previous, record)) throw projectError('CONFLICT', 'A different decision was already recorded')
+      return
+    }
     await this.audit.put(auditId, { ...record, auditId, recordSchemaVersion: 1, timestamp: new Date().toISOString() })
   }
 

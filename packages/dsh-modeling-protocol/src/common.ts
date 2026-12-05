@@ -16,6 +16,11 @@ export const MODELING_ERROR_CODES = {
   SKILL_IN_USE: 'modeling/skill-in-use',
   ZIP_SLIP_REJECTED: 'modeling/zip-slip-rejected',
   AUTHORIZATION_REQUIRED: 'modeling/authorization-required',
+  EXPLICIT_AUTH_REQUIRED: 'modeling/explicit-auth-required',
+  WORKFLOW_CYCLE_DETECTED: 'modeling/workflow-cycle-detected',
+  MISSING_AUTH_GATE: 'modeling/missing-auth-gate',
+  INVALID_WORKFLOW: 'modeling/invalid-workflow',
+  WORKFLOW_BLOCKED: 'modeling/workflow-blocked',
 } as const
 
 /** Validates codes emitted across the modeling transport boundary. */
@@ -63,3 +68,12 @@ export const identifierSchema = z.string().min(1).regex(/^[a-zA-Z0-9][a-zA-Z0-9.
 export const timestampSchema = z.iso.datetime({ offset: true })
 /** Immutable JSON collection for business-specific projections. */
 export const jsonRowsSchema = z.array(jsonObjectSchema).readonly()
+
+/**
+ * Rejects an unhandled member of a closed modeling contract.
+ * @param value - exhausted discriminated union.
+ * @returns never returns.
+ */
+export function assertNever(value: never): never {
+  throw new Error('Unhandled modeling variant: ' + String(value))
+}

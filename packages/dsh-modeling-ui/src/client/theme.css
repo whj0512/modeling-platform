@@ -3,6 +3,7 @@
  * with light-dark() fallbacks for standalone previews and tests. */
 
 .modeling-surface,
+.modeling-scenario,
 .modeling-skill-center,
 .modeling-skill-dialog {
   /* Surface elevation layers */
@@ -86,6 +87,7 @@
 }
 
 body[data-ds-dark-theme] .modeling-surface,
+body[data-ds-dark-theme] .modeling-scenario,
 body[data-ds-dark-theme] .modeling-skill-center,
 body[data-ds-dark-theme] .modeling-skill-dialog {
   --modeling-ink-on-accent: #0f1115;

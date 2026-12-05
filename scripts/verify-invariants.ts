@@ -17,9 +17,11 @@ const forbiddenSlots = new Set([
   'conversation.hero.frame', 'useContextMenu',
 ])
 const forbiddenCalls = new Set(['appendPluginRecord', '$on', 'eval', 'randomUUID'])
-const cordisServices = new Set(['slots', 'resources', 'documentPreviews', 'tools', 'remote', 'connection', 'locale', 'storageDomain'])
+const cordisServices = new Set([
+  'slots', 'resources', 'documentPreviews', 'inputTriggers', 'tools', 'remote', 'connection', 'locale', 'storageDomain',
+])
 const cordisServicePattern = /^(?:this\.)?ctx\.(\w+)\./
-const registrationCalls = new Set(['register', 'inject', 'intercept', 'guard', 'open', '$mount'])
+const registrationCalls = new Set(['register', 'registerSource', 'inject', 'intercept', 'guard', 'open', '$mount'])
 
 async function* files(directory: string): AsyncGenerator<string> {
   for (const item of await readdir(directory, { withFileTypes: true })) {

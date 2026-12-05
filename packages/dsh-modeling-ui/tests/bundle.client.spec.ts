@@ -15,9 +15,25 @@ function mockClient() {
   const registrations = new Set<string>()
   const dictionary = new Set<string>()
   const listeners = new Set<string>()
+  const triggers = new Set<string>()
+  const resources = new Set<string>()
   const selectPanel = vi.fn()
   const services = {
     connection: { rpc: {} },
+    sessions: {},
+    sidebarRight: {},
+    resources: {
+      register(provider: { readonly protocol: string }) {
+        resources.add(provider.protocol)
+        return () => { resources.delete(provider.protocol) }
+      },
+    },
+    inputTriggers: {
+      registerSource(source: { readonly name: string }) {
+        triggers.add(source.name)
+        return () => { triggers.delete(source.name) }
+      },
+    },
     layout: { selectPanel, panelInfo: { getSnapshot: () => ({ activePanelId: 'modeling.skills' }) } },
     locale: {
       bind: () => (key: string) => key,
@@ -42,25 +58,29 @@ function mockClient() {
     },
   }
   for (const [key, value] of Object.entries(services)) ctx.reflect.provide(key, value)
-  return { ctx, registrations, dictionary, listeners, selectPanel }
+  return { ctx, registrations, dictionary, listeners, triggers, resources, selectPanel }
 }
 
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('Phase 2 Client plugin lifecycle', () => {
   it('mounts and clears the main slot, sidebar, dictionary, styles and navigation twice', async () => {
-    const { ctx, registrations, dictionary, listeners, selectPanel } = mockClient()
+    const { ctx, registrations, dictionary, listeners, triggers, resources, selectPanel } = mockClient()
     const style = 'style[data-plugin="@modeling/dsh-modeling-ui"]'
     for (let round = 0; round < 2; round++) {
       const fiber = ctx.plugin(apply)
       await fiber.await()
-      expect([...registrations]).toEqual(['main', 'sidebar.panellist'])
+      expect([...registrations]).toEqual(['main', 'sidebar.panellist', 'conversation.input.dock', 'tool.call.toolview'])
+      expect([...resources]).toEqual(['modeling'])
+      expect([...triggers]).toEqual(['modeling-scenarios'])
       expect([...dictionary]).toEqual(['modeling'])
       expect(document.head.querySelectorAll(style)).toHaveLength(1)
       await fiber.dispose()
       expect(registrations.size).toBe(0)
       expect(dictionary.size).toBe(0)
       expect(listeners.size).toBe(0)
+      expect(triggers.size).toBe(0)
+      expect(resources.size).toBe(0)
       expect(selectPanel).toHaveBeenLastCalledWith(null)
       expect(document.head.querySelectorAll(style)).toHaveLength(0)
     }

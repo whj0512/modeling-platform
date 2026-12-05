@@ -16,6 +16,11 @@ export const skillErrorKeys = {
   [MODELING_ERROR_CODES.SKILL_IN_USE]: 'errorReferenced',
   [MODELING_ERROR_CODES.ZIP_SLIP_REJECTED]: 'errorZip',
   [MODELING_ERROR_CODES.AUTHORIZATION_REQUIRED]: 'errorGeneric',
+  [MODELING_ERROR_CODES.EXPLICIT_AUTH_REQUIRED]: 'errorGeneric',
+  [MODELING_ERROR_CODES.WORKFLOW_CYCLE_DETECTED]: 'errorGeneric',
+  [MODELING_ERROR_CODES.MISSING_AUTH_GATE]: 'errorGeneric',
+  [MODELING_ERROR_CODES.INVALID_WORKFLOW]: 'errorGeneric',
+  [MODELING_ERROR_CODES.WORKFLOW_BLOCKED]: 'errorGeneric',
 } as const satisfies Readonly<Record<ModelingFailure['code'], string>>
 
 /** A localized operation failure label. */

@@ -12,8 +12,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { en, zh } from './locales.ts'
 import { registerSkillAssetCenter } from './skills/index.ts'
 import css from './style.css?inline'
+import { registerScenarioTemplates } from './templates/index.ts'
 import themeCss from './theme.css?inline'
 import { ModelingClientTransport } from './transport/client.ts'
+import { registerWorkflowUi } from './workflow-ui.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -23,10 +25,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /** Services required on the Client before mounting. */
-export const inject = ['slots', 'layout', 'locale', 'connection']
+export const inject = ['slots', 'layout', 'locale', 'connection', 'sessions', 'inputTriggers', 'resources', 'sidebarRight']
 
 /**
- * Installs the Skill asset center and clears active work on unload.
+ * Installs the Skill asset center and scenario composer extensions.
  * @param ctx - Harness Client context.
  */
 export function apply(ctx: Context): void {
@@ -40,4 +42,6 @@ export function apply(ctx: Context): void {
     return () => { style.remove() }
   }, 'modeling-ui: styles')
   registerSkillAssetCenter(ctx, transport)
+  registerScenarioTemplates(ctx, transport)
+  registerWorkflowUi(ctx, transport)
 }

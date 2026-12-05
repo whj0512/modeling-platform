@@ -2,7 +2,7 @@
 import { z } from 'zod'
 
 import { auditRecordSchema } from './audit.ts'
-import { identifierSchema, jsonObjectSchema, jsonRowsSchema, resultSchema } from './common.ts'
+import { identifierSchema, jsonObjectSchema, resultSchema } from './common.ts'
 import { baselineIdSchema, projectIdSchema, runIdSchema, snapshotIdSchema, workflowIdSchema } from './identities.ts'
 import { graphdbConfigSchema, graphdbSyncStatusSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotDiffResultSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
 import { skillDetailSchema, skillRelationGraphSchema } from './skill-views.ts'
@@ -10,8 +10,8 @@ import {
   skillDeleteTargetSchema, skillFolderNameSchema, skillFolderRecordSchema, skillImportPreviewSchema, skillMetaRecordSchema,
   skillNameSchema, skillRelationSchema, skillTreeSnapshotSchema,
 } from './skills.ts'
-import { promptTemplateSpecSchema, templateCompileDraftSchema } from './templates.ts'
-import { hitlScopeSchema, pendingHitlSchema, workflowDefinitionSchema, workflowRecordSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
+import { promptTemplateSpecSchema, templateAutoContextSchema, templateCompileDraftSchema, templateFileSchema, templateWorkspaceRequestSchema } from './templates.ts'
+import { hitlScopeSchema, sessionPendingHitlSchema, workflowDefinitionSchema, workflowDiagnosticSchema, workflowRecordSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
 
 function endpoint<Request extends z.ZodType, Response extends z.ZodType>(request: Request, response: Response) {
   return { request, response: resultSchema(response) } as const
@@ -57,7 +57,7 @@ export const MODELING_RPC_ENDPOINTS = {
   }).readonly(), skillMetaRecordSchema),
   'modeling.skills.cancelImport': endpoint(z.strictObject({ importId: identifierSchema }).readonly(), done),
   'modeling.templates.list': endpoint(empty, z.array(promptTemplateSpecSchema).readonly()),
-  'modeling.templates.resolveAutoContext': endpoint(workspace, jsonObjectSchema),
+  'modeling.templates.resolveAutoContext': endpoint(templateWorkspaceRequestSchema, templateAutoContextSchema),
   'modeling.templates.compilePreview': endpoint(templateCompileDraftSchema, prompt),
   'modeling.templates.compileAndPreparePrompt': endpoint(z.strictObject({
     sessionId: z.string().min(1), draft: templateCompileDraftSchema,
@@ -65,11 +65,14 @@ export const MODELING_RPC_ENDPOINTS = {
   'modeling.workflows.list': endpoint(z.strictObject({ status: workflowStatusSchema.optional() }).readonly(), z.array(workflowRecordSchema).readonly()),
   'modeling.workflows.getVersion': endpoint(workflow.unwrap().extend({ version: z.string().min(1) }).readonly(), workflowDefinitionSchema),
   'modeling.workflows.saveDraft': endpoint(workflowDefinitionSchema, workflowDefinitionSchema),
-  'modeling.workflows.dryRun': endpoint(workflowDefinitionSchema, z.strictObject({ issues: jsonRowsSchema }).readonly()),
+  'modeling.workflows.dryRun': endpoint(workflowDefinitionSchema, z.strictObject({ issues: z.array(workflowDiagnosticSchema).readonly() }).readonly()),
   'modeling.workflows.publish': endpoint(workflow.unwrap().extend({ version: z.string().min(1) }).readonly(), workflowDefinitionSchema),
   'modeling.workflows.archive': endpoint(workflow, workflowRecordSchema),
   'modeling.workflows.delete': endpoint(workflow, done),
   'modeling.workflows.getRunDetail': endpoint(run, workflowRunCheckpointSchema),
+  'modeling.workflows.findRun': endpoint(z.strictObject({
+    sessionId: z.string().min(1), parentToolCallId: z.string().min(1),
+  }).readonly(), workflowRunCheckpointSchema.nullable()),
   'modeling.workflows.resolveHitl': endpoint(run.unwrap().extend({
     gateId: identifierSchema, decision: z.enum(['approved', 'rejected']), confirmedScope: hitlScopeSchema.optional(), note: z.string().optional(),
   }).readonly(), workflowRunCheckpointSchema),
@@ -112,11 +115,12 @@ export const MODELING_STREAM_ROUTES = {
   '/api/modeling/stream/heartbeat': resultSchema(heartbeatSchema),
   '/api/modeling/stream/skills': resultSchema(skillTreeSnapshotSchema),
   '/api/modeling/stream/resource': resultSchema(z.union([workflowRunCheckpointSchema, jsonObjectSchema])),
-  '/api/modeling/stream/hitl': resultSchema(z.array(pendingHitlSchema).readonly()),
+  '/api/modeling/stream/hitl': resultSchema(z.array(sessionPendingHitlSchema).readonly()),
 } as const
 
 /** Exact authenticated upload routes owned by modeling. */
 export const MODELING_UPLOAD_ROUTES = {
   '/api/modeling/upload/skill-zip': resultSchema(skillImportPreviewSchema),
   '/api/modeling/upload/baseline-doc': resultSchema(projectBaselineSchema),
+  '/api/modeling/upload/template-input': resultSchema(templateFileSchema),
 } as const

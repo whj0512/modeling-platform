@@ -24,6 +24,7 @@ export async function projectFixture(retainRecentRuns = 20) {
       return Promise.resolve()
     },
   }, {
+    get: key => auditRows.get(key),
     entries: () => auditRows.entries(),
     put(key, value) {
       auditRows.set(key, value)
