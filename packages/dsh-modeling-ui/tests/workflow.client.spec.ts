@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 /** Checks Root Session scope confirmation and independent failure actions. */
+import { Context } from '@deepseek-ai/cordis'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { sessionPendingHitlSchema, workflowRunCheckpointSchema } from '@modeling/dsh-modeling-protocol'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// The Harness web shell seeds ui-primitives as a prebuilt platform singleton via PLATFORM_MODULES.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ FileTypeIcon: () => null }))
 
 import { BatchProgressTable } from '../src/client/chat/BatchProgressTable.tsx'
 import { ModelingWorkflowToolView } from '../src/client/chat/ModelingWorkflowToolView.tsx'
@@ -11,6 +15,7 @@ import { HitlComposerPanel } from '../src/client/hitl/HitlComposerPanel.tsx'
 import { en } from '../src/client/locales.ts'
 import { ModelingClientTransport } from '../src/client/transport/client.ts'
 import type { Locale } from '../src/client/workflow-copy.ts'
+import { registerWorkflowUi } from '../src/client/workflow-ui.tsx'
 
 const t: Locale = key => en[key]
 const now = '2026-12-05T00:00:00.000Z'
@@ -81,5 +86,38 @@ describe('Phase 4 workflow UI', () => {
     expect(screen.getAllByRole('button', { name: 'Retry item' })).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Retry item' }))
     expect(retry).toHaveBeenCalledWith('wf-e2e/features', 'second')
+  })
+
+  it('opens continuable subagent conversations in the right sidebar with Harness-valid URI mode', async () => {
+    const ctx = new Context()
+    const openResource = vi.fn()
+    let openChild: ((child: string, parent: string) => void) | undefined
+    ctx.reflect.provide('locale', { bind: () => t })
+    ctx.reflect.provide('resources', { register: () => () => {} })
+    ctx.reflect.provide('sessions', {})
+    ctx.reflect.provide('sidebarRight', { openResource })
+    ctx.reflect.provide('slots', {
+      inject: (_slot: string, install: () => () => void) => install(),
+      register: (options: { readonly name: string; readonly inject?: () => Record<string, unknown> }) => {
+        if (options.name === 'tool.call.toolview' && options.inject !== undefined) {
+          const injected = options.inject()
+          if (typeof injected.openChild === 'function') {
+            openChild = injected.openChild as (child: string, parent: string) => void
+          }
+        }
+        return () => {}
+      },
+    })
+    const fiber = ctx.plugin((scope) => {
+      registerWorkflowUi(scope, new ModelingClientTransport({ rpc: { call: () => Promise.resolve({ ok: true, value: {} }) } }))
+    })
+    await fiber.await()
+    expect(openChild).toBeTypeOf('function')
+    openChild?.('child/1', 'root-session')
+    expect(openResource).toHaveBeenCalledWith(
+      'dsh-resource://subagentchat/session/child%2F1?parent=root-session&mode=continuable',
+      { kind: 'subagentchat', preferNewPane: true },
+    )
+    await fiber.dispose()
   })
 })

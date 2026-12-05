@@ -1,4 +1,5 @@
 /** Renders a standard workflow call with live and frozen transcript projections. */
+import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import {
   buildModelingResourceUri, workflowRunSummarySchema,
@@ -6,9 +7,20 @@ import {
 import type { RunId, WorkflowRunCheckpoint, WorkflowRunSummary } from '@modeling/dsh-modeling-protocol'
 import { useEffect, useState } from 'react'
 
+import { AlertIcon, ChevronIcon, DetailsIcon, GraphIcon, WorkflowIcon } from '../skills/SkillIcons.tsx'
 import type { ModelingClientTransport } from '../transport/client.ts'
 import type { Locale } from '../workflow-copy.ts'
 import { BatchProgressTable } from './BatchProgressTable.tsx'
+
+const statusTones = {
+  pending: undefined,
+  running: 'accent',
+  'awaiting-hitl': 'warn',
+  succeeded: 'safe',
+  failed: 'danger',
+  blocked: 'danger',
+  cancelled: undefined,
+} as const
 
 type ResultBlock = Pick<Extract<ToolCallViewProps, { phase: 'result' }>['block'], 'content' | 'isError' | 'error'>
 type ViewPhase = { readonly phase: 'preparing' | 'start' } | { readonly phase: 'result'; readonly block: ResultBlock }
@@ -124,54 +136,109 @@ export function ModelingWorkflowToolView(props: ModelingWorkflowToolViewProps) {
     }
   }
 
-  if (phase === 'preparing') return <p className="modeling-workflow-preparing" role="status">{t('workflowPreparing')}</p>
+  if (phase === 'preparing') {
+    return (
+      <p className="modeling-workflow-preparing" role="status">
+        <span className="modeling-status-dot" aria-hidden="true" />
+        <span>{t('workflowPreparing')}</span>
+      </p>
+    )
+  }
+  const version = run?.workflowVersion ?? frozen?.workflowVersion
+  const statusTone = status === undefined ? undefined : statusTones[status]
   return (
-    <section className="modeling-workflow-card" aria-label={t('workflowTitle')}>
+    <section className="modeling-workflow-card" data-status={status ?? 'pending'} aria-label={t('workflowTitle')}>
       <header className="modeling-workflow-heading">
-        <strong>{run?.workflowName ?? frozen?.workflowName ?? t('workflowTitle')}</strong>
-        <span role="status">{status === undefined ? t('workflowPreparing') : t(`workflow-${status}`)}</span>
+        <div className="modeling-workflow-title">
+          <WorkflowIcon size={15} className="modeling-workflow-icon" />
+          <strong>{run?.workflowName ?? frozen?.workflowName ?? t('workflowTitle')}</strong>
+          {version === undefined ? null : <code className="modeling-workflow-version">v{version}</code>}
+        </div>
+        <span className="modeling-badge" data-tone={statusTone} role="status">
+          {status === 'running' ? <span className="modeling-status-dot" aria-hidden="true" /> : null}
+          <span>{status === undefined ? t('workflowPreparing') : t(`workflow-${status}`)}</span>
+        </span>
       </header>
-      {props.phase === 'result' && props.block.isError && run === undefined
-        ? <p role="alert">{props.block.error?.reason ?? t('workflowRequestFailed')}</p> : null}
-      {stageEntries.length > 0 && (status === 'running' || status === 'awaiting-hitl')
-        ? <progress aria-label={t('workflowStatus')} value={done} max={stageEntries.length} /> : null}
+      {props.phase === 'result' && props.block.isError && run === undefined ? (
+        <p className="modeling-workflow-alert" role="alert">
+          <AlertIcon size={14} />
+          <span>{props.block.error?.reason ?? t('workflowRequestFailed')}</span>
+        </p>
+      ) : null}
+      {stageEntries.length > 0 && (status === 'running' || status === 'awaiting-hitl') ? (
+        <div className="modeling-workflow-progress-row">
+          <progress className="modeling-workflow-progress" aria-label={t('workflowStatus')} value={done} max={stageEntries.length} />
+          <span className="modeling-workflow-progress-count" aria-hidden="true">{done}/{stageEntries.length}</span>
+        </div>
+      ) : null}
       {stageEntries.length > 0 ? (
-        <div className="modeling-workflow-actions">
-          <button type="button" aria-pressed={!collaboration} onClick={() => { setCollaboration(false) }}>{t('workflowFocus')}</button>
-          <button type="button" aria-pressed={collaboration} onClick={() => { setCollaboration(true) }}>{t('workflowCollaborate')}</button>
+        <div className="modeling-workflow-switch" role="group" aria-label={t('workflowTitle')}>
+          <button type="button" aria-pressed={!collaboration} onClick={() => { setCollaboration(false) }}>
+            <DetailsIcon size={13} />
+            <span>{t('workflowFocus')}</span>
+          </button>
+          <button type="button" aria-pressed={collaboration} onClick={() => { setCollaboration(true) }}>
+            <GraphIcon size={13} />
+            <span>{t('workflowCollaborate')}</span>
+          </button>
         </div>
       ) : null}
       {files.length === 0 ? null : (
-        <div className="modeling-workflow-actions" aria-label={t('workflowArtifacts')}>
-          {files.map(path => <button type="button" key={path} onClick={() => { openFile(path) }}>{path}</button>)}
+        <div className="modeling-workflow-artifacts" aria-label={t('workflowArtifacts')}>
+          {files.map(path => (
+            <button type="button" key={path} className="modeling-workflow-artifact" onClick={() => { openFile(path) }}>
+              <FileTypeIcon path={path} size={14} />
+              <span>{path}</span>
+            </button>
+          ))}
         </div>
       )}
       {gates.length === 0 ? null : (
-        <details open={gates.some(gate => !gate.passed)}>
-          <summary>{t('workflowGates')}</summary>
-          <ul>{gates.map((gate, index) => <li key={`${gate.stagePath}-${index}`}>
-            {gate.stagePath} · {t(gate.passed ? 'workflow-succeeded' : 'workflow-blocked')}
-          </li>)}</ul>
+        <details className="modeling-workflow-section" open={gates.some(gate => !gate.passed)}>
+          <summary>
+            <ChevronIcon size={13} className="modeling-summary-chevron" />
+            <span>{t('workflowGates')}</span>
+            <span className="modeling-tree-count" aria-hidden="true">{gates.length}</span>
+          </summary>
+          <ul className="modeling-workflow-gate-list">
+            {gates.map((gate, index) => (
+              <li key={`${gate.stagePath}-${index}`} className="modeling-workflow-gate-row" data-passed={gate.passed}>
+                <span className="modeling-workflow-gate-dot" aria-hidden="true" />
+                <span>{gate.stagePath} · {t(gate.passed ? 'workflow-succeeded' : 'workflow-blocked')}</span>
+              </li>
+            ))}
+          </ul>
         </details>
       )}
       {run === undefined ? null : <BatchProgressTable run={run} t={t} onRetry={retry} />}
-      {error === undefined ? null : <p role="alert">{error}</p>}
+      {error === undefined ? null : (
+        <p className="modeling-workflow-alert" role="alert"><AlertIcon size={14} /><span>{error}</span></p>
+      )}
       {collaboration ? (
         <div className="modeling-workflow-trace">
           {stageEntries.map(stage => (
-            <details key={stage.stagePath} open>
-              <summary>{stage.stagePath} · {t(`workflow-${stage.status}`)}</summary>
-              {run?.dialogueTurns.filter(turn => turn.stagePath === stage.stagePath).map(turn => (
-                <div key={turn.seq} className="modeling-workflow-turn">
-                  <strong>{t(`workflow-${turn.speechAct}`)} · {turn.fromRole} → {turn.toRole}</strong>
-                  <p>{turn.summary}</p>
-                  {turn.childSessionId === undefined ? null : (
-                    <button type="button" onClick={() => { if (turn.childSessionId !== undefined) inspectChild(turn.childSessionId) }}>
-                      {t('workflowOpenChild')}
-                    </button>
-                  )}
-                </div>
-              ))}
+            <details key={stage.stagePath} className="modeling-workflow-stage" data-status={stage.status} open>
+              <summary>
+                <ChevronIcon size={13} className="modeling-summary-chevron" />
+                <span className="modeling-workflow-stage-dot" aria-hidden="true" />
+                <span>{stage.stagePath} · {t(`workflow-${stage.status}`)}</span>
+              </summary>
+              <div className="modeling-workflow-turns">
+                {run?.dialogueTurns.filter(turn => turn.stagePath === stage.stagePath).map(turn => (
+                  <div key={turn.seq} className="modeling-workflow-turn" data-act={turn.speechAct}>
+                    <div className="modeling-workflow-turn-head">
+                      <strong>{t(`workflow-${turn.speechAct}`)} · {turn.fromRole} → {turn.toRole}</strong>
+                      {turn.childSessionId === undefined ? null : (
+                        <button type="button" className="modeling-workflow-child-btn"
+                          onClick={() => { if (turn.childSessionId !== undefined) inspectChild(turn.childSessionId) }}>
+                          {t('workflowOpenChild')}
+                        </button>
+                      )}
+                    </div>
+                    <p>{turn.summary}</p>
+                  </div>
+                ))}
+              </div>
             </details>
           ))}
         </div>

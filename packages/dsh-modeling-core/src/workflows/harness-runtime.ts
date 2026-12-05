@@ -13,16 +13,17 @@ import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import {
   assertNever, baselineIdSchema, graphdbConfigSchema, jsonValueSchema, MODELING_ERROR_CODES, relativePathSchema,
 } from '@modeling/dsh-modeling-protocol'
-import type { GraphdbOperation, HitlScope, SkillIoContract, SkillName, WorkflowNode } from '@modeling/dsh-modeling-protocol'
+import type { GraphdbOperation, HitlScope, ProjectId, SkillIoContract, SkillName, WorkflowNode } from '@modeling/dsh-modeling-protocol'
 import { z } from 'zod'
 
 import { managedPath, projectError } from '../projects/path-safety.ts'
 import type { ModelingProjectService } from '../projects/project-service.ts'
 import type { ProjectVersionStore } from '../projects/version-store.ts'
 import type { ModelingWorkspaceGuard } from '../projects/workspace-guard.ts'
-import { activeFiles, fileStatus, privateWrite } from '../projects/workspace-files.ts'
+import { activeFiles, fileStatus, privateWrite, readDirectory } from '../projects/workspace-files.ts'
 import { itemizerEntryPath, readChunks } from '../templates/template-context.ts'
 import { runAuthorizedGraphdb } from '../tools/graphdb-guard-hook.ts'
+import type { GateContext, GateEvaluation } from './gate-evaluator.ts'
 import type { ModelingHitlAuthorization } from './hitl-auth.ts'
 import type { WorkflowRuntime, WorkflowSkillResult, WorkflowStageContext } from './workflow-engine.ts'
 
@@ -31,9 +32,60 @@ type Values = WorkflowStageContext['values']
 type Skill = Extract<WorkflowNode, { kind: 'skill' }>
 type ReadOnlyTools = Pick<Context['tools'], 'schemas' | 'restrict'>
 const python = promisify(execFile)
+const pythonEnv: NodeJS.ProcessEnv = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
 const readOnlyTools = /^(?:read|view|grep|glob|search|list)(?:_|$)/
 const noDelegation = new Set(['subagent', 'subagent_fork', 'subagent_control', 'modeling_run_workflow', 'ask_user_question'])
 const shellOutcome = z.object({ kind: z.literal('foreground'), exitCode: z.int(), timedOut: z.literal(false), aborted: z.literal(false) })
+const pythonFailureSchema = z.object({ stdout: z.string().optional(), stderr: z.string().optional() })
+const itemizerChunksSchema = z.object({
+  chunks: z.array(z.object({
+    chunk_id: z.string().min(1).optional(),
+    chunk_type: z.string(),
+    title: z.string().trim().min(1),
+    canonical_function_name: z.string().trim().min(1).nullish(),
+    parent_requirement: z.string().trim().min(1).nullish(),
+    source_relative_path: relativePathSchema.nullish(),
+    source_sections: z.array(z.object({
+      section_id: z.string().optional(),
+      title: z.string().optional(),
+    })).optional(),
+  })),
+  project_relation_seed: z.object({
+    inclusion_edges: z.array(z.object({
+      from: z.string().optional(),
+    })).optional(),
+  }).nullish(),
+})
+
+function pythonDetail(error: unknown): string {
+  const parsed = pythonFailureSchema.safeParse(error)
+  if (parsed.success) {
+    const text = [parsed.data.stderr, parsed.data.stdout].filter(Boolean).join('\n').trim()
+    if (text !== '') return text.slice(-1500)
+  }
+  return error instanceof Error ? error.message : 'Python script failed'
+}
+
+function sanitizeSegment(value: string): string {
+  return value.replaceAll('/', '\uff0f').replaceAll('\\', '\uff3c').replace(/[:*?"<>|]/g, ' ').trim().replace(/\.+$/, '')
+}
+
+function rootContextFile(chunk: z.infer<typeof itemizerChunksSchema>['chunks'][number]): string | undefined {
+  const first = chunk.source_sections?.[0]
+  const section = sanitizeSegment(first?.section_id ?? '')
+  const title = sanitizeSegment(first?.title ?? chunk.title)
+  const stem = section !== '' ? section + title : title
+  return relativePathSchema.safeParse(stem + '.md').data
+}
+
+function needsParentRelationFix(data: z.infer<typeof itemizerChunksSchema>): boolean {
+  const functional = data.chunks.filter(chunk => chunk.chunk_type === 'functional_requirement')
+  if (functional.length === 0 || functional.some(chunk => chunk.parent_requirement != null)) return false
+  const parentName = data.project_relation_seed?.inclusion_edges?.[0]?.from?.trim() ?? ''
+  if (parentName === '') return false
+  const names = new Set(functional.map(chunk => chunk.canonical_function_name).filter((value): value is string => value != null))
+  return !names.has(parentName)
+}
 
 function graphdbDestination(value: Pick<Scope, 'repoUrl' | 'repoId'>) {
   const url = new URL(value.repoUrl)
@@ -177,6 +229,9 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     const directory = featureDirectory(values)
     const root = context.project.workspaceRoot
     const queryArtifacts = node.skillName === 'relations-query' ? await this.queryRelations(context) : []
+    const preparedDslMap = node.skillName === 'requirement-dsl-alignment' ? await this.prepareDslMap(context) : undefined
+    const dslMapBuilder = node.skillName === 'requirement-dsl-alignment'
+      ? await this.optionalScript('requirement-analysis-pipeline', 'build_dsl_map.py', context.signal) : undefined
     const inputPaths = Object.fromEntries(Object.entries(values).flatMap(([key, value]) => {
       if (!['source', 'mineruMd', 'sourceDoc', 'featureMdPath', 'featureDir', 'ttlPath', 'chunksJson', 'relationsJson'].includes(key)
         || typeof value !== 'string' || value === '.') return []
@@ -184,6 +239,19 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     }))
     const itemizationInput = node.skillName === 'requirement-chunk-segment' ? inputPaths.sourceDoc
       : node.skillName === 'requirement-chunk-extract' ? inputPaths.mineruMd ?? inputPaths.source : undefined
+    const stageHints: string[] = []
+    if (node.skillName === 'requirement-dsl-alignment') {
+      if (preparedDslMap !== undefined) {
+        stageHints.push('The Host deterministically prepared requirement_dsl_map.json at: ' + managedPath(root, preparedDslMap))
+      }
+      if (dslMapBuilder !== undefined) {
+        stageHints.push('If you edit any DSL file, re-run this script before alignment_runner.py to refresh requirement_dsl_map.json: ' + dslMapBuilder)
+      }
+      stageHints.push('Run scripts/alignment_runner.py in formal mode with --source, --requirements, and --dsl-map. Never hand-write alignment_result.json if dsl_checker.py fails.')
+    }
+    if (node.skillName === 'requirement-to-testcase') {
+      stageHints.push('Run scripts/main.py in formal mode with --source, --requirements, --dsl-map, and --alignment-result, and verify testcase/selfcheck_report.json has execution_mode="formal" and failed=[].')
+    }
     const before = await this.artifacts(context, metadata?.ioContract)
     const prompt = [
       'Run the assigned native modeling Skill and use its existing scripts. Work only within the supplied project.',
@@ -196,6 +264,7 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       'Resolved input paths: ' + JSON.stringify(inputPaths),
       ...(itemizationInput === undefined ? [] : ['Use this file as the primary input for this stage: ' + itemizationInput]),
       'Declared outputs: ' + JSON.stringify(metadata?.ioContract.outputs ?? []),
+      ...stageHints,
       ...(queryArtifacts.length === 0 ? [] : [
         'The Host already ran the native read-only query. Review and summarize these reports: ' + queryArtifacts.join(', '),
       ]),
@@ -216,12 +285,13 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
         context.signal.throwIfAborted()
         if (result.stopReason !== 'completed') throw projectError('WORKFLOW_BLOCKED', 'Native child ended with ' + result.stopReason)
         const after = await this.artifacts(context, metadata?.ioContract)
-        const paths = [...new Set([...queryArtifacts, ...[...after]
+        const freshPaths = [...new Set([...queryArtifacts, ...[...after]
           .filter(([path, signature]) => before.get(path) !== signature).map(([path]) => path)])]
         if (metadata?.ioContract.outputs.some(path => path.endsWith('.json')) === true
-          && metadata.ioContract.outputs.every(path => !paths.some(produced => produced.endsWith('/' + path) || produced === path))) {
+          && metadata.ioContract.outputs.every(path => !freshPaths.some(produced => produced.endsWith('/' + path) || produced === path))) {
           throw projectError('WORKFLOW_BLOCKED', 'The Skill did not produce a fresh declared JSON artifact', { skillName: node.skillName })
         }
+        const paths = [...new Set([...(preparedDslMap === undefined ? [] : [preparedDslMap]), ...freshPaths])]
         const ttls = paths.filter(path => path.endsWith('.ttl'))
         const ttlPath = ttls.length === 1 ? ttls[0] : undefined
         const exitCode = this.exitCodes.get(childId)
@@ -321,17 +391,71 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
         throw projectError('ORIGINAL_BASELINE_IMMUTABLE', 'Cannot merge into a read-only baseline')
       }
       const path = await this.script('requirement-analysis-pipeline', 'merge_relation_deltas.py', signal)
-      await python('python', [path, root, ...deltas, '--write'], { cwd: root, signal, windowsHide: true })
+      await python('python', [path, root, ...deltas, '--write'], { cwd: root, signal, windowsHide: true, env: pythonEnv })
     })
   }
 
   /**
-   * Seals the confirmed source and extracted entry paths into the project baseline.
-   * @param context - approved itemization checkpoint.
+   * Deterministically builds requirement_dsl_map.json before alignment when requirements.json is present.
+   * @param context - scoped feature execution context.
+   * @returns workspace-relative path to requirement_dsl_map.json if generated.
    */
-  async lockItemization(context: WorkflowStageContext): Promise<void> {
+  async prepareDslMap(context: WorkflowStageContext): Promise<string | undefined> {
+    const root = context.project.workspaceRoot
+    const directory = featureDirectory(this.inputs(context))
+    const requirementsRel = directory === undefined ? 'requirements.json' : directory + '/requirements.json'
+    if (!(await fileStatus(managedPath(root, requirementsRel)))?.isFile()) return undefined
+    const dslMapRel = directory === undefined ? 'requirement_dsl_map.json' : directory + '/requirement_dsl_map.json'
+    const targetDir = directory === undefined ? root : managedPath(root, directory)
+    const script = await this.script('requirement-analysis-pipeline', 'build_dsl_map.py', context.signal)
+    await this.projects.run(context.run.projectId, context.signal, async (signal) => {
+      if (this.projects.partitionOf(context.run.projectId, dslMapRel) === 'readonly-baseline') {
+        throw projectError('ORIGINAL_BASELINE_IMMUTABLE', 'Cannot write requirement_dsl_map.json over a read-only baseline')
+      }
+      try {
+        await python('python', [script, targetDir], { cwd: root, signal, windowsHide: true, env: pythonEnv })
+      } catch (error) {
+        if (signal.aborted) throw error
+        throw projectError('WORKFLOW_BLOCKED', 'DSL map aggregation failed: ' + pythonDetail(error), { script: 'build_dsl_map.py' })
+      }
+    })
+    return dslMapRel
+  }
+
+  /**
+   * Runs the native itemizer chunks validator without reimplementing domain checks.
+   * @param context - workspace and cancellation signal.
+   * @returns pass/block decision with validator diagnostics.
+   */
+  async validateChunksGate(context: GateContext): Promise<GateEvaluation> {
+    const artifactPath = context.artifactDirectory === undefined ? 'chunks.json' : context.artifactDirectory + '/chunks.json'
+    const script = await this.script('requirement-itemizer', 'validate_chunks.py', context.signal)
+    const target = managedPath(context.root, artifactPath)
+    try {
+      await python('python', [script, target], { cwd: context.root, signal: context.signal, windowsHide: true, env: pythonEnv })
+      return { passed: true, details: { artifactPath } }
+    } catch (error) {
+      if (context.signal.aborted) throw error
+      const detail = pythonDetail(error)
+      const lines = detail.split(/\r?\n/).map(line => line.trim())
+        .filter(line => line.startsWith('- ') || line.startsWith('[ERROR]') || line.startsWith('[FAIL]'))
+      const blockers = (lines.length > 0 ? lines : [detail]).slice(0, 100)
+      return { passed: false, details: { artifactPath, blockers, blockerCount: blockers.length } }
+    }
+  }
+
+  /**
+   * Materializes extracted flat chunks through native itemizer scripts and seals the baseline.
+   * @param context - approved itemization checkpoint.
+   * @returns materialized deliverable paths rooted at the workspace.
+   */
+  async lockItemization(context: WorkflowStageContext): Promise<readonly string[]> {
     const project = this.projects.get(context.run.projectId)
+    if (project.activeBaselineId !== null) throw projectError('CONFLICT', 'Prepare a staged baseline before replacing locked originals')
     const root = project.workspaceRoot
+    const initial = await readChunks(root, context.signal)
+    if (initial.chunks === undefined) throw projectError('INVALID_WORKFLOW', 'Valid chunks.json is required before locking original entries')
+    const materialized = await this.materializeItemization(project.projectId, root, context.signal)
     const index = await readChunks(root, context.signal)
     if (index.chunks === undefined) throw projectError('INVALID_WORKFLOW', 'Valid chunks.json is required before locking original entries')
     const entries = index.chunks.filter(chunk => chunk.chunk_type === 'functional_requirement').map((chunk) => {
@@ -341,15 +465,26 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     })
     if (entries.length === 0) throw projectError('INVALID_WORKFLOW', 'No functional requirement entries were found to lock')
     const input = this.inputs(context)
-    const selected = [input.source, input.sourceDoc].filter((value): value is string =>
-      typeof value === 'string' && /\.(md|pdf|docx)$/i.test(value))
-    if (project.activeBaselineId !== null) throw projectError('CONFLICT', 'Prepare a staged baseline before replacing locked originals')
+    const selected = [...new Set([input.source, input.sourceDoc, input.mineruMd].filter((value): value is string =>
+      typeof value === 'string' && /\.(md|pdf|docx)$/i.test(value)))]
     const originals = await Promise.all(selected.map(path => this.materializeSource(path, context)))
-    const paths = [...new Set([...project.readonlyBaselinePaths, ...originals, ...entries])]
+    const originalSet = new Set(originals)
+    const rootContexts: string[] = []
+    for (const chunk of materialized.chunks) {
+      if (chunk.chunk_type === 'functional_requirement') continue
+      const candidate = rootContextFile(chunk)
+      if (candidate === undefined || originalSet.has(candidate)) continue
+      if ((await fileStatus(managedPath(root, candidate)))?.isFile() === true) rootContexts.push(candidate)
+    }
+    const paths = [...new Set([...project.readonlyBaselinePaths, ...originals, ...rootContexts, ...entries])]
     const id = baselineIdSchema.parse('baseline-' + context.run.runId)
     await this.workspaceGuard.withItemizationWriteLease(project.projectId, () =>
       this.versions.archiveBaseline(project.projectId, id, paths, context.signal, originals))
     await this.snapshot('baseline-locked', context)
+    const hasRelations = (await fileStatus(managedPath(root, 'requirement_relations.json')))?.isFile() === true
+    return [...new Set([
+      'chunks.json', ...(hasRelations ? ['requirement_relations.json'] : []), ...rootContexts, ...entries,
+    ])]
   }
 
   /**
@@ -400,7 +535,7 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
           const script = await this.script('relation-inference', 'run_inference.py', context.signal)
           const args = [script, '--graphdb-url', destination.href, '--repo', repoId]
           const { stdout } = await python('python', args, {
-            cwd: context.project.workspaceRoot, signal: context.signal, windowsHide: true,
+            cwd: context.project.workspaceRoot, signal: context.signal, windowsHide: true, env: pythonEnv,
           })
           return { summary: stdout.slice(-2000), artifactPaths: [], exitCode: 0 }
         }
@@ -447,7 +582,7 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     try {
       const stem = join(directory, 'relations')
       const args = [script, '--all', '--format', 'both', '--output', stem, '--graphdb-url', scope.repoUrl, '--repo', scope.repoId]
-      await python('python', args, { cwd: directory, signal: context.signal, windowsHide: true })
+      await python('python', args, { cwd: directory, signal: context.signal, windowsHide: true, env: pythonEnv })
       const files = ['relations.json', 'relations.ttl']
       return await this.projects.run(context.run.projectId, context.signal, async (signal) => {
         const output: string[] = []
@@ -487,6 +622,55 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       await writeFileAtomic(output, contents, privateWrite)
       return name
     })
+  }
+
+  private async readItemizerChunks(root: string, signal: AbortSignal): Promise<z.infer<typeof itemizerChunksSchema>> {
+    const text = await readFile(managedPath(root, 'chunks.json'), { encoding: 'utf8', signal })
+    const parsed = itemizerChunksSchema.safeParse(JSON.parse(text.replace(/^\uFEFF/, '')))
+    if (!parsed.success) throw projectError('INVALID_WORKFLOW', 'Valid chunks.json is required before locking original entries')
+    return parsed.data
+  }
+
+  private async runItemizerScript(name: string, root: string, signal: AbortSignal): Promise<void> {
+    const script = await this.script('requirement-itemizer', name, signal)
+    try {
+      await python('python', [script, root], { cwd: root, signal, windowsHide: true, env: pythonEnv })
+    } catch (error) {
+      if (signal.aborted) throw error
+      throw projectError('WORKFLOW_BLOCKED', 'Itemizer script ' + name + ' failed: ' + pythonDetail(error), { script: name })
+    }
+  }
+
+  private async materializeItemization(
+    projectId: ProjectId, root: string, signal: AbortSignal,
+  ): Promise<z.infer<typeof itemizerChunksSchema>> {
+    return this.projects.run(projectId, signal, async (control) => {
+      const rootEntries = await readDirectory(root)
+      const hasFlatChunks = rootEntries.some(entry => entry.isFile() && /^chunk_.*\.md$/i.test(entry.name))
+      if (hasFlatChunks) await this.runItemizerScript('organize_tree.py', root, control)
+      let raw = await this.readItemizerChunks(root, control)
+      const missingCanonical = raw.chunks.some(chunk =>
+        chunk.chunk_type === 'functional_requirement' && chunk.canonical_function_name == null)
+      if (missingCanonical) {
+        await this.runItemizerScript('enrich_chunks.py', root, control)
+        raw = await this.readItemizerChunks(root, control)
+      }
+      if (raw.project_relation_seed != null) {
+        if (this.projects.partitionOf(projectId, 'requirement_relations.json') === 'readonly-baseline') {
+          throw projectError('ORIGINAL_BASELINE_IMMUTABLE', 'Cannot generate relations over a read-only baseline')
+        }
+        await this.runItemizerScript('generate_relations.py', root, control)
+        if (needsParentRelationFix(raw)) await this.runItemizerScript('fix_parent_relations.py', root, control)
+      }
+      return raw
+    })
+  }
+
+  private async optionalScript(skill: string, name: string, signal: AbortSignal): Promise<string | undefined> {
+    const definition = await this.ctx.skills.get(skill, { signal })
+    if (definition?.resourceBase?.kind !== 'directory') return undefined
+    const path = managedPath(definition.resourceBase.path, 'scripts/' + name)
+    return (await fileStatus(path))?.isFile() ? path : undefined
   }
 
   private async script(skill: string, name: string, signal: AbortSignal): Promise<string> {

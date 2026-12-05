@@ -25,7 +25,7 @@ export const emptySkillContract: SkillIoContract = { inputs: [], outputs: [], pa
 
 const context = ['requirements.json', 'entity_registry.json', 'if-then.md'] as const
 const dsl = ['Environment.dsl', 'ExternalScenarios/*.dsl', 'Statecharts/*.dsl', 'DialogMaps/*.dsl'] as const
-const aligned = ['alignment_result.json', 'requirement_dsl_map.json'] as const
+const aligned = ['alignment_result.json', 'alignment_grammar_validation.json', 'requirement_dsl_map.json'] as const
 
 function builtin(
   legacyId: string, name: string, folderId: string,
@@ -48,7 +48,7 @@ export const builtinSkillContracts = new Map([
   builtin('requirement_environment', 'requirement-environment', 'dsl-generation',
     [context[0], context[1]], [dsl[0]], { featureDir: 'path' }),
   builtin('requirement_externalScenario', 'requirement-externalscenario', 'dsl-generation',
-    context, [dsl[1]], { featureDir: 'path' }),
+    [...context, dsl[0]], [dsl[1]], { featureDir: 'path' }),
   builtin('requirement_constraint', 'requirement-constraint', 'dsl-generation',
     context, [dsl[2]], { featureDir: 'path' }),
   builtin('requirement_dialogMap', 'requirement-dialogmap', 'dsl-generation',
@@ -56,7 +56,8 @@ export const builtinSkillContracts = new Map([
   builtin('requirement_dsl_alignment', 'requirement-dsl-alignment', 'alignment-testing',
     [...context, ...dsl], aligned, { featureDir: 'path' }),
   builtin('requirement_to_testcase', 'requirement-to-testcase', 'alignment-testing',
-    [context[0], ...aligned, ...dsl], ['test-cases'], { featureDir: 'path' }),
+    [context[0], ...aligned, ...dsl], ['test-cases', 'testcase/selfcheck_report.json', 'testcase/requirement_testcase_map.json'],
+    { featureDir: 'path' }),
   builtin('dsl_to_ttl', 'dsl-to-ttl', 'ontology',
     [...dsl, 'relation_delta.json'], ['abox-ttl'], { projectRoot: 'path' }),
   builtin('graphdb_upload', 'graphdb-upload', 'ontology',

@@ -118,6 +118,10 @@ export function apply(ctx: Context, config: z.infer<typeof Config>): void {
     const runtime = new HarnessWorkflowRuntime(
       ctx, projects, versions, guard, auth, config.defaultGraphdb, lookup, () => nativeChildLimit(ctx),
     )
+    ctx.effect(
+      () => service.registerGateEvaluator('itemizer-chunks-valid', gateContext => runtime.validateChunksGate(gateContext)),
+      'modeling-workflows: itemizer chunks gate',
+    )
     const engine = new ModelingWorkflowEngine(tables.runs.table('runs'), service, projects, auth, runtime, config)
     yield async () => { await engine.close(); await runtime.close() }
     await engine.restore()

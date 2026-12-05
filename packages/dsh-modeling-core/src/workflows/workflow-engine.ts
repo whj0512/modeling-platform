@@ -57,7 +57,7 @@ export interface WorkflowRuntime {
   readonly challenge: (childSessionId: string, message: string, context: WorkflowStageContext) => Promise<WorkflowSkillResult>
   readonly batchItems: (binding: string, context: WorkflowStageContext) => Promise<readonly BatchInput[]>
   readonly merge: (items: readonly Values[], context: WorkflowStageContext) => Promise<void>
-  readonly lockItemization: (context: WorkflowStageContext) => Promise<void>
+  readonly lockItemization: (context: WorkflowStageContext) => Promise<readonly string[]>
   readonly snapshot: (trigger: NonNullable<NodeOf<'skill'>['snapshotAfter']>, context: WorkflowStageContext) => Promise<void>
   readonly graphdbScope: (context: WorkflowStageContext) => Pick<Scope, 'repoUrl' | 'repoId'>
   readonly graphdb: (
@@ -611,7 +611,12 @@ export class ModelingWorkflowEngine {
   private async hitl(state: ActiveRun, node: NodeOf<'hitl'>, context: WorkflowStageContext): Promise<StageResult> {
     const route = context.run.stages[context.stagePath]?.details?.route
     if (route === 'approve') {
-      if (node.lockItemization === true) await this.runtime.lockItemization(context)
+      if (node.lockItemization === true) {
+        const locked = await this.runtime.lockItemization(context)
+        if (locked.length > 0) {
+          await this.dialogue(state, context.stagePath, node.label, 'deliver', 'Locked itemization baseline', locked)
+        }
+      }
       return { status: 'succeeded', details: { route } }
     }
     if (route === 'reject') return { status: 'blocked', details: { route } }
@@ -646,8 +651,9 @@ export class ModelingWorkflowEngine {
       result = await state.pool.run(context.signal, () => this.runtime.executeSkill(node, stage,
         childId => this.dialogue(state, context.stagePath, node.label, 'delegate', 'Host', [], childId)))
     }
-    await this.dialogue(state, context.stagePath, node.label, 'deliver', result.summary, result.artifactPaths, result.childSessionId)
-    if (node.lockItemization === true) await this.runtime.lockItemization(stage)
+    const locked = node.lockItemization === true ? await this.runtime.lockItemization(stage) : []
+    const artifacts = locked.length > 0 ? locked : result.artifactPaths
+    await this.dialogue(state, context.stagePath, node.label, 'deliver', result.summary, artifacts, result.childSessionId)
     if (node.snapshotAfter !== undefined) await this.runtime.snapshot(node.snapshotAfter, stage)
     return { status: 'succeeded', details: {
       ...(result.childSessionId === undefined ? {} : { childSessionId: result.childSessionId }),
@@ -687,7 +693,10 @@ export class ModelingWorkflowEngine {
       const result = await this.gate(state, node.until, { ...context, values })
       if (result.passed) return { status: 'succeeded', details: result.details }
       if (attempt === maximum) return { status: 'blocked', details: result.details }
-      const challenge = 'Repair the upstream output using this gate evidence: ' + JSON.stringify(result.details)
+      const repairHint = body.kind === 'skill' && body.skillName === 'requirement-dsl-alignment'
+        ? ' After editing DSL files, re-run requirement-analysis-pipeline/scripts/build_dsl_map.py and scripts/alignment_runner.py in formal mode.'
+        : ''
+      const challenge = 'Repair the upstream output using this gate evidence: ' + JSON.stringify(result.details) + repairHint
       await this.dialogue(state, context.stagePath, body.label, 'challenge', challenge, [], child)
       const revision = await state.pool.run(context.signal, () => this.runtime.challenge(child, challenge, context))
       if (revision.exitCode === undefined) delete values.exitCode

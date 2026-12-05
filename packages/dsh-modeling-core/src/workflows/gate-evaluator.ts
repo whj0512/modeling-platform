@@ -237,7 +237,7 @@ export async function evaluateGate(
       const passed = boolean(evaluate(new Parser(tokenize(rule.expr)).parse(), artifact))
       const metrics = readProperty(artifact, 'summary')
       const blockers = readProperty(artifact, 'blocking_requirement_ids') ?? readProperty(artifact, 'blocking_items')
-        ?? readProperty(artifact, 'issues')
+        ?? readProperty(artifact, 'issues') ?? readProperty(artifact, 'failed')
       return {
         passed, details: {
           artifactPath: path, ...(metrics === undefined ? {} : { metrics }),

@@ -87,8 +87,11 @@ export function registerWorkflowUi(ctx: Context, transport: ModelingClientTransp
     name: 'tool.call.toolview', key: 'modeling_run_workflow',
     inject: () => ({
       transport, t, openChild: (child: string, parent: string) => {
-        ctx.sidebarRight.openResource('dsh-resource://subagentchat/session/' + encodeURIComponent(child)
-          + '?parent=' + encodeURIComponent(parent) + '&mode=spawn')
+        const query = new URLSearchParams({ parent, mode: 'continuable' })
+        ctx.sidebarRight.openResource(
+          'dsh-resource://subagentchat/session/' + encodeURIComponent(child) + '?' + query.toString(),
+          { kind: 'subagentchat', preferNewPane: true },
+        )
       },
     }),
   }, ModelingWorkflowToolView)), 'modeling-workflows: standard transcript card')

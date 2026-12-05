@@ -14,7 +14,13 @@ const alignmentRule: GateEvaluationRule = {
   expr: 'blocking_requirement_ids.length == 0 && coverage.length > 0 && coverage.every(item.status != "missing" && item.status != "partial")',
 }
 const grammarRule: GateEvaluationRule = {
-  kind: 'json-expr', artifactRelPath: 'alignment_grammar_validation.json', expr: 'passed == true',
+  kind: 'json-expr', artifactRelPath: 'alignment_grammar_validation.json',
+  expr: 'passed == true && strict == true && grammar_runtime_ready == true'
+    + ' && grammar_copies_synchronized == true && checker_copy_synchronized == true && upstream_requirements_unchanged == true',
+}
+const testcaseRule: GateEvaluationRule = {
+  kind: 'json-expr', artifactRelPath: 'testcase/selfcheck_report.json',
+  expr: 'execution_mode == "formal" && failed.length == 0',
 }
 
 function skill(nodeId: string, skillName: string, settings: Pick<Skill, 'snapshotBefore' | 'snapshotAfter' | 'lockItemization'> = {}): Skill {
@@ -55,7 +61,7 @@ function workflow(
 }
 
 const itemization = workflow('wf-1', '文档条目化', {
-  inputs: ['source-markdown'], outputs: ['chunks.json', 'chunk-markdown'], params: { source: 'path' },
+  inputs: ['source-markdown'], outputs: ['chunks.json', 'chunk-markdown', 'requirement_relations.json'], params: { source: 'path' },
 }, [
   skill('segment', 'requirement-chunk-segment'),
   { nodeId: 'check-chunks', label: '核对条目清单', kind: 'gate', rule: { kind: 'json-expr', artifactRelPath: 'chunks.json', expr: 'chunks.length > 0' } },
@@ -79,12 +85,14 @@ const feature = workflow('wf-2', '单功能 DSL 建模与测试', {
   { nodeId: 'repair', label: '修订 DSL 对齐问题', kind: 'loop', bodyNodeId: 'alignment-role', until: alignmentRule },
   { nodeId: 'check-grammar', label: 'DSL 语法门禁', kind: 'gate', rule: grammarRule },
   skill('testcases', 'requirement-to-testcase', { snapshotAfter: 'feature-completed' }),
+  { nodeId: 'check-testcases', label: '测试用例自检门禁', kind: 'gate', rule: testcaseRule },
 ], [
   edge('context', 'environment'), edge('context', 'external'), edge('context', 'constraints'), edge('context', 'dialogs'),
+  edge('environment', 'external'),
   ...['environment', 'external', 'constraints', 'dialogs'].map(id => edge(id, 'align')),
   edge('align', 'check-alignment'), edge('check-alignment', 'repair', 'loop'),
   edge('check-alignment', 'check-grammar', 'pass'), edge('repair', 'check-grammar', 'pass'),
-  edge('check-grammar', 'testcases', 'pass'),
+  edge('check-grammar', 'testcases', 'pass'), edge('testcases', 'check-testcases'),
 ])
 
 const ontology = workflow('wf-3', '本体关系管理', {

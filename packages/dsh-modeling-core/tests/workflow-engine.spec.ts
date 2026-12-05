@@ -1,16 +1,20 @@
 /** Exercises Phase 4 decisions, isolation, replay and scoped grants deterministically. */
-import { mkdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import {
-  MODELING_ERROR_CODES, runIdSchema, skillNameSchema, workflowDefinitionSchema, workflowRunCheckpointSchema,
+  MODELING_ERROR_CODES, runIdSchema, skillNameSchema, workflowDefinitionSchema, workflowIdSchema, workflowRunCheckpointSchema,
 } from '@modeling/dsh-modeling-protocol'
 import type { PromptTemplateSpec, RunId, WorkflowDefinition, WorkflowId, WorkflowNode, WorkflowRecord,
   WorkflowRunCheckpoint } from '@modeling/dsh-modeling-protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ModelingWorkspaceGuard } from '../src/projects/workspace-guard.ts'
 import { builtinSkillContracts } from '../src/skills/builtin-contracts.ts'
 import { runAuthorizedGraphdb } from '../src/tools/graphdb-guard-hook.ts'
 import { builtinWorkflows } from '../src/workflows/builtin-workflows.ts'
+import { HarnessWorkflowRuntime } from '../src/workflows/harness-runtime.ts'
 import { ModelingHitlAuthorization } from '../src/workflows/hitl-auth.ts'
 import { ModelingWorkflowEngine } from '../src/workflows/workflow-engine.ts'
 import type { WorkflowRuntime } from '../src/workflows/workflow-engine.ts'
@@ -55,7 +59,7 @@ async function fixture(overrides: Partial<WorkflowRuntime> = {}, realContracts =
     challenge: () => Promise.resolve(output),
     batchItems: () => Promise.resolve([]),
     merge: () => Promise.resolve(),
-    lockItemization: () => Promise.resolve(),
+    lockItemization: () => Promise.resolve([]),
     snapshot: () => Promise.resolve(),
     graphdbScope: () => ({ repoUrl: 'http://localhost:7200', repoId: 'fixture' }),
     graphdb: () => Promise.resolve(output),
@@ -237,7 +241,7 @@ describe('Phase 4 workflow execution', () => {
   it('runs the four composed releases through nested stages, approval and audit with isolated adapters', async () => {
     const completed: string[] = []
     const merge = vi.fn(() => Promise.resolve())
-    const lockItemization = vi.fn(() => Promise.resolve())
+    const lockItemization = vi.fn(() => Promise.resolve([]))
     const snapshot = vi.fn(() => Promise.resolve())
     const graphdb = vi.fn(() => Promise.resolve({ summary: 'Isolated GraphDB outcome', artifactPaths: [] }))
     const f = await fixture({
@@ -258,8 +262,19 @@ describe('Phase 4 workflow execution', () => {
             writeFile(join(directory, 'alignment_result.json'), JSON.stringify({
               coverage: [{ status: 'covered' }], blocking_requirement_ids: [],
             })),
-            writeFile(join(directory, 'alignment_grammar_validation.json'), JSON.stringify({ passed: true })),
+            writeFile(join(directory, 'alignment_grammar_validation.json'), JSON.stringify({
+              passed: true, strict: true, grammar_runtime_ready: true,
+              grammar_copies_synchronized: true, checker_copy_synchronized: true, upstream_requirements_unchanged: true,
+            })),
           ])
+        }
+        if (node.nodeId === 'testcases') {
+          if (typeof values.featureDir !== 'string') throw new Error('Expected an isolated feature directory')
+          const testcaseDir = join(root, values.featureDir, 'testcase')
+          await mkdir(testcaseDir, { recursive: true })
+          await writeFile(join(testcaseDir, 'selfcheck_report.json'), JSON.stringify({
+            execution_mode: 'formal', total: 25, passed: 25, failed: [],
+          }))
         }
         return { summary: node.label, artifactPaths: [], childSessionId: `child-${completed.length}` }
       },
@@ -285,5 +300,281 @@ describe('Phase 4 workflow execution', () => {
     expect(snapshot).toHaveBeenCalledTimes(7)
     expect(result.dialogueTurns.some(turn => turn.childSessionId !== undefined && turn.speechAct === 'deliver')).toBe(true)
     expect([...f.workspace.auditRows.values()].filter(record => record.decision === 'approved')).toHaveLength(3)
+  })
+
+  it('materializes flat WF-1 chunk files through native itemizer scripts before locking the baseline', async () => {
+    const skillRoot = await mkdtemp(join(tmpdir(), 'modeling-itemizer-skill-'))
+    cleanup.push(() => rm(skillRoot, { recursive: true, force: true }))
+    const scriptsDir = join(skillRoot, 'scripts')
+    await mkdir(scriptsDir, { recursive: true })
+    await Promise.all([
+      writeFile(join(scriptsDir, 'organize_tree.py'), [
+        'import json, shutil, sys',
+        'from pathlib import Path',
+        'root = Path(sys.argv[1])',
+        'chunks_path = root / "chunks.json"',
+        'data = json.loads(chunks_path.read_text(encoding="utf-8-sig"))',
+        'for chunk in data["chunks"]:',
+        '  src = next(root.glob(f"{chunk[\'chunk_id\']}_*.md"))',
+        '  if chunk["chunk_type"] == "functional_requirement":',
+        '    leaf = "".join(p["section_id"] + p["name"] for p in chunk["requirement_path"][-1:])',
+        '    dest = root.joinpath(*[p["section_id"] + p["name"] for p in chunk["requirement_path"]], leaf + ".md")',
+        '    chunk["source_relative_path"] = dest.relative_to(root).as_posix()',
+        '  else:',
+        '    sec = chunk["source_sections"][0]',
+        '    dest = root / f"{sec[\'section_id\']}{sec[\'title\']}.md"',
+        '  dest.parent.mkdir(parents=True, exist_ok=True)',
+        '  shutil.move(str(src), str(dest))',
+        '  print(f"[OK] {chunk[\'chunk_id\']} -> {dest.relative_to(root)}")',
+        'chunks_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")',
+      ].join('\n'), 'utf8'),
+      writeFile(join(scriptsDir, 'generate_relations.py'), [
+        'import json, sys',
+        'from pathlib import Path',
+        'root = Path(sys.argv[1])',
+        'data = json.loads((root / "chunks.json").read_text(encoding="utf-8-sig"))',
+        'reqs = [{"name": c["canonical_function_name"], "aliases": [c["title"]], "requirement_level": "system",',
+        '  "source_relative_path": c.get("source_relative_path")} for c in data["chunks"] if c["chunk_type"] == "functional_requirement"]',
+        'out = {"schema_version": "2.0", "requirements": reqs, "relations": [], "external_references": [], "consistency_issues": []}',
+        '(root / "requirement_relations.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")',
+      ].join('\n'), 'utf8'),
+      writeFile(join(scriptsDir, 'fix_parent_relations.py'), [
+        'import json, sys',
+        'from pathlib import Path',
+        'root = Path(sys.argv[1])',
+        'chunks = json.loads((root / "chunks.json").read_text(encoding="utf-8-sig"))',
+        'rels_path = root / "requirement_relations.json"',
+        'rels = json.loads(rels_path.read_text(encoding="utf-8-sig"))',
+        'edge = chunks["project_relation_seed"]["inclusion_edges"][0]',
+        'rels["requirements"].insert(0, {"name": edge["from"], "aliases": [edge["from"]], "requirement_level": "system",',
+        '  "source_relative_path": None})',
+        'rels["relations"].append({"source": edge["from"], "target": edge["to"], "relation_type": "inclusion",',
+        '  "subtype": None, "is_inferred": False, "evidence": edge.get("evidence", [])})',
+        'rels_path.write_text(json.dumps(rels, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")',
+      ].join('\n'), 'utf8'),
+      writeFile(join(scriptsDir, 'validate_chunks.py'), [
+        'import json, sys',
+        'from pathlib import Path',
+        'data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))',
+        'missing = [c.get("chunk_id", "?") for c in data.get("chunks", []) if c.get("chunk_type") == "functional_requirement" and not c.get("requirement_path")]',
+        'if missing:',
+        '  print("- missing requirement_path: " + ",".join(missing))',
+        '  sys.exit(1)',
+      ].join('\n'), 'utf8'),
+    ])
+
+    const workspace = await projectFixture()
+    cleanup.push(() => workspace.cleanup())
+    const guard = new ModelingWorkspaceGuard(workspace.projects, { defaultDirectory: workspace.root, get: () => workspace.root })
+    const auth = new ModelingHitlAuthorization(workspace.projects)
+    const fakeCtx = new Context()
+    Object.defineProperty(fakeCtx, 'skills', {
+      value: {
+        get: (name: string) => Promise.resolve(name === 'requirement-itemizer'
+          ? { name, resourceBase: { kind: 'directory', path: skillRoot }, content: '' } : undefined),
+      },
+    })
+    const hostRuntime = new HarnessWorkflowRuntime(
+      fakeCtx, workspace.projects, workspace.versions, guard, auth,
+      { repoUrl: 'http://localhost:7200', repoId: 'fixture' }, name => builtinSkillContracts.get(name), () => 8,
+    )
+
+    await writeFile(join(workspace.root, 'source.docx'), 'doc', 'utf8')
+    await writeFile(join(workspace.root, 'MinerU_source.md'), '# 1 导言\n\n# 5.1 轮端扭矩限制\n', 'utf8')
+
+    const rows = table<RunId, WorkflowRunCheckpoint>(value => workflowRunCheckpointSchema.parse(value))
+    const templates = table<string, PromptTemplateSpec>()
+    const catalog = new ModelingWorkflowService(table<WorkflowId, WorkflowRecord>(), table<string, WorkflowDefinition>(), {
+      publishWorkflowTemplate: spec => templates.put(spec.templateId, spec),
+      async removeWorkflowTemplate(id) { await templates.delete(id) },
+    }, name => builtinSkillContracts.get(name))
+    await catalog.seed(builtinWorkflows)
+
+    const runtime: WorkflowRuntime = {
+      async executeSkill(node) {
+        if (node.nodeId === 'segment') {
+          await writeFile(join(workspace.root, 'chunks.json'), JSON.stringify({
+            chunks: [
+              {
+                chunk_id: 'chunk_001', chunk_type: 'preamble', title: '导言',
+                source_sections: [{ section_id: '1', title: '导言' }],
+              },
+              {
+                chunk_id: 'chunk_002', chunk_type: 'functional_requirement', title: '轮端扭矩限制',
+                canonical_function_name: '轮端扭矩限制', parent_requirement: null,
+                requirement_path: [{ section_id: '5.1', name: '轮端扭矩限制' }],
+                source_sections: [{ section_id: '5.1', title: '轮端扭矩限制' }],
+              },
+            ],
+            project_relation_seed: {
+              inclusion_edges: [{ from: '扭矩控制功能', to: '轮端扭矩限制', evidence: [{ section_id: '2', text: '包含轮端扭矩限制' }] }],
+            },
+          }, null, 2), 'utf8')
+          return { summary: 'segmented', artifactPaths: ['chunks.json'], childSessionId: 'child-seg' }
+        }
+        await writeFile(join(workspace.root, 'chunk_001_preamble_导言.md'), '# 1 导言\n', 'utf8')
+        await writeFile(join(workspace.root, 'chunk_002_functional_requirement_轮端扭矩限制.md'), '# 5.1 轮端扭矩限制\n', 'utf8')
+        return {
+          summary: 'extracted flat chunks',
+          artifactPaths: ['chunk_001_preamble_导言.md', 'chunk_002_functional_requirement_轮端扭矩限制.md'],
+          childSessionId: 'child-ext',
+        }
+      },
+      challenge: () => Promise.resolve({ summary: 'ok', artifactPaths: [] }),
+      batchItems: () => Promise.resolve([]),
+      merge: () => Promise.resolve(),
+      lockItemization: context => hostRuntime.lockItemization(context),
+      snapshot: (trigger, context) => hostRuntime.snapshot(trigger, context),
+      graphdbScope: () => ({ repoUrl: 'http://localhost:7200', repoId: 'fixture' }),
+      graphdb: () => Promise.resolve({ summary: 'ok', artifactPaths: [] }),
+      hostSlots: () => 7,
+    }
+
+    const engine = new ModelingWorkflowEngine(
+      rows, catalog, workspace.projects, auth, runtime, { maxConcurrency: 3, maxRetries: 2 },
+    )
+    cleanup.push(() => engine.close())
+    const runTask = engine.startRun({
+      workflowId: workflowIdSchema.parse('wf-1'),
+      workspaceRoot: workspace.root,
+      input: { sourceDoc: 'source.docx', mineruMd: 'MinerU_source.md' },
+    }, 'session', 'tool-call', workspace.signal)
+
+    const pending = await observe(engine, () => engine.pending('session')[0])
+    await engine.resolveHitl({
+      runId: pending.runId, gateId: pending.request.gateId, decision: 'approved', confirmedScope: pending.request.scopeDetail,
+    })
+    const finalRun = await runTask
+
+    expect(finalRun.status).toBe('succeeded')
+    await expect(access(join(workspace.root, 'chunk_002_functional_requirement_轮端扭矩限制.md'))).rejects.toThrow()
+    await expect(access(join(workspace.root, '5.1轮端扭矩限制/5.1轮端扭矩限制.md'))).resolves.toBeUndefined()
+    await expect(access(join(workspace.root, '1导言.md'))).resolves.toBeUndefined()
+
+    const chunks = JSON.parse(await readFile(join(workspace.root, 'chunks.json'), 'utf8')) as {
+      chunks: { chunk_id: string; source_relative_path?: string }[]
+    }
+    expect(chunks.chunks.find(c => c.chunk_id === 'chunk_002')?.source_relative_path).toBe('5.1轮端扭矩限制/5.1轮端扭矩限制.md')
+
+    const relations = JSON.parse(await readFile(join(workspace.root, 'requirement_relations.json'), 'utf8')) as {
+      relations: { source: string; target: string }[]
+    }
+    expect(relations.relations).toEqual([expect.objectContaining({ source: '扭矩控制功能', target: '轮端扭矩限制' })])
+
+    const lockedProject = workspace.projects.get(workspace.projectId)
+    expect(lockedProject.readonlyBaselinePaths).toEqual(expect.arrayContaining([
+      'source.docx', 'MinerU_source.md', '1导言.md', '5.1轮端扭矩限制/5.1轮端扭矩限制.md',
+    ]))
+    expect(lockedProject.readonlyBaselinePaths).not.toContain('requirement_relations.json')
+
+    expect(finalRun.deliverables).toEqual(expect.arrayContaining([
+      'chunks.json', 'requirement_relations.json', '1导言.md', '5.1轮端扭矩限制/5.1轮端扭矩限制.md',
+    ]))
+    expect(finalRun.deliverables.some(path => path.startsWith('chunk_'))).toBe(false)
+
+    const gatePass = await hostRuntime.validateChunksGate({ root: workspace.root, signal: workspace.signal })
+    expect(gatePass.passed).toBe(true)
+  })
+
+  it('refreshes built-in wf-2@1.0.0 in place, prepares requirement_dsl_map.json, and enforces strict grammar/testcase gates', async () => {
+    const f = await fixture({}, true)
+    const wf2 = builtinWorkflows.find(bundle => bundle.definition.workflowId === 'wf-2')?.definition
+    expect(wf2).toBeDefined()
+    if (wf2 === undefined) return
+
+    const legacyWf2 = workflowDefinitionSchema.parse({
+      ...wf2,
+      nodes: wf2.nodes.filter(node => node.nodeId !== 'check-testcases'),
+      edges: wf2.edges.filter(edge => edge.toNodeId !== 'check-testcases' && !(edge.fromNodeId === 'environment' && edge.toNodeId === 'external')),
+    })
+    await f.catalog.seed([{ definition: legacyWf2 }])
+    expect(f.catalog.getVersion(wf2.workflowId, '1.0.0').nodes.some(node => node.nodeId === 'check-testcases')).toBe(false)
+
+    await f.catalog.seed(builtinWorkflows)
+    const refreshed = f.catalog.getVersion(wf2.workflowId, '1.0.0')
+    expect(refreshed.nodes.some(node => node.nodeId === 'check-testcases')).toBe(true)
+    expect(refreshed.edges).toContainEqual({ fromNodeId: 'environment', toNodeId: 'external' })
+
+    const pipelineSkillRoot = await mkdtemp(join(tmpdir(), 'modeling-pipeline-skill-'))
+    cleanup.push(() => rm(pipelineSkillRoot, { recursive: true, force: true }))
+    const scriptsDir = join(pipelineSkillRoot, 'scripts')
+    await mkdir(scriptsDir, { recursive: true })
+    await writeFile(join(scriptsDir, 'build_dsl_map.py'), [
+      'import json, sys',
+      'from pathlib import Path',
+      'feature_dir = Path(sys.argv[1])',
+      'req = json.loads((feature_dir / "requirements.json").read_text(encoding="utf-8"))',
+      'out = {"schema_version": "1.0", "run_id": req["run_id"], "feature_id": req["feature_id"], "stage": "dsl",',
+      '  "source_sha256": req["source"]["sha256"], "coverage": [{"requirement_id": r["requirement_id"], "status": "covered",',
+      '  "artifacts": ["Environment.dsl#Env"], "assertions": r["expected_results"], "uncovered_assertions": [], "reason": ""} for r in req["requirements"]]}',
+      '(feature_dir / "requirement_dsl_map.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")',
+    ].join('\n'), 'utf8')
+
+    const guard = new ModelingWorkspaceGuard(f.workspace.projects, { defaultDirectory: f.workspace.root, get: () => f.workspace.root })
+    const fakeCtx = new Context()
+    Object.defineProperty(fakeCtx, 'skills', {
+      value: {
+        get: (name: string) => Promise.resolve(name === 'requirement-analysis-pipeline'
+          ? { name, resourceBase: { kind: 'directory', path: pipelineSkillRoot }, content: '' } : undefined),
+      },
+    })
+    const hostRuntime = new HarnessWorkflowRuntime(
+      fakeCtx, f.workspace.projects, f.workspace.versions, guard, f.authorization,
+      { repoUrl: 'http://localhost:7200', repoId: 'fixture' }, name => builtinSkillContracts.get(name), () => 8,
+    )
+
+    const featureDir = join(f.workspace.root, '5.1轮端扭矩限制')
+    await mkdir(featureDir, { recursive: true })
+    await writeFile(join(featureDir, 'requirements.json'), JSON.stringify({
+      schema_version: '1.0', run_id: 'RUN-WF2-01', feature_id: '5.1', source: { path: '5.1.md', sha256: 'abc' },
+      requirements: [{ requirement_id: 'REQ-1', expected_results: ['输出限制扭矩'] }],
+    }), 'utf8')
+
+    const stageRun = workflowRunCheckpointSchema.parse({
+      recordSchemaVersion: 1, runId: 'run-wf2-prep', workflowId: 'wf-2', workflowVersion: '1.0.0',
+      projectId: f.workspace.projectId, sessionId: 'session', parentToolCallId: 'tool-call', status: 'running',
+      rootArgs: { featureMdPath: '5.1轮端扭矩限制/5.1轮端扭矩限制.md' },
+      stages: {}, gateResults: [], dialogueTurns: [], deliverables: [],
+      updatedAt: new Date().toISOString(),
+    })
+    const prepared = await hostRuntime.prepareDslMap({
+      run: stageRun, project: f.workspace.projects.get(f.workspace.projectId), stagePath: 'wf-2/align',
+      values: { featureMdPath: '5.1轮端扭矩限制/5.1轮端扭矩限制.md' }, signal: f.workspace.signal,
+    })
+    expect(prepared).toBe('5.1轮端扭矩限制/requirement_dsl_map.json')
+    const dslMap = JSON.parse(await readFile(join(featureDir, 'requirement_dsl_map.json'), 'utf8')) as { stage: string; coverage: unknown[] }
+    expect(dslMap).toMatchObject({ stage: 'dsl', coverage: [{ requirement_id: 'REQ-1', status: 'covered' }] })
+
+    const blockedCase = await fixture({
+      async executeSkill(node, { project, values }, onChild) {
+        await onChild('child-' + node.nodeId)
+        const dir = join(project.workspaceRoot, typeof values.featureDir === 'string' ? values.featureDir : 'feat')
+        await mkdir(join(dir, 'testcase'), { recursive: true })
+        if (node.nodeId === 'align') {
+          await writeFile(join(dir, 'alignment_result.json'), JSON.stringify({
+            coverage: [{ status: 'covered' }], blocking_requirement_ids: [],
+          }))
+          await writeFile(join(dir, 'alignment_grammar_validation.json'), JSON.stringify({
+            passed: true, strict: true, grammar_runtime_ready: true,
+            grammar_copies_synchronized: true, checker_copy_synchronized: true, upstream_requirements_unchanged: true,
+          }))
+        }
+        if (node.nodeId === 'testcases') {
+          await writeFile(join(dir, 'testcase', 'selfcheck_report.json'), JSON.stringify({
+            execution_mode: 'formal', total: 25, passed: 23, failed: ['C3', 'F3'],
+          }))
+        }
+        return { summary: node.label, artifactPaths: [], childSessionId: 'child-' + node.nodeId }
+      },
+    }, true)
+    await blockedCase.catalog.seed(builtinWorkflows)
+    const blockedRun = await blockedCase.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: blockedCase.workspace.root,
+      input: { featureMdPath: 'feat/feat.md' },
+    }, 'session', 'tool-call', blockedCase.workspace.signal)
+    expect(blockedRun.status).toBe('blocked')
+    const testcaseGate = blockedRun.gateResults.find(gate => gate.stagePath === 'wf-2/check-testcases')
+    expect(testcaseGate?.passed).toBe(false)
+    expect(testcaseGate?.details.blockers).toEqual(['C3', 'F3'])
   })
 })

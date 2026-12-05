@@ -336,13 +336,16 @@ export class ModelingWorkflowService implements ModelingWorkflows {
     await this.change(async () => {
       for (const { definition, template } of bundles) {
         const current = this.workflows.get(definition.workflowId)
+        const key = definition.workflowId + '@' + definition.version
         if (current !== undefined) {
-          if (template !== undefined && current.status === 'published' && current.latestPublishedVersion === definition.version) {
-            await this.templates.publishWorkflowTemplate(derivedTemplate(definition, template))
+          if (current.status === 'published' && current.latestPublishedVersion === definition.version) {
+            await this.versions.put(key, definition)
+            if (template !== undefined) {
+              await this.templates.publishWorkflowTemplate(derivedTemplate(definition, template))
+            }
           }
           continue
         }
-        const key = definition.workflowId + '@' + definition.version
         if (this.versions.get(key) === undefined) await this.versions.put(key, definition)
         await this.templates.publishWorkflowTemplate(derivedTemplate(definition, template))
         await this.workflows.put(definition.workflowId, this.record(definition, definition.version))
