@@ -26,10 +26,11 @@ const output = await build({
   plugins: [{
     name: 'inline-plugin-css',
     setup(builder) {
-      builder.onResolve({ filter: /\.css\?inline$/ }, args => ({
-        path: resolve(args.resolveDir, args.path.slice(0, -'?inline'.length)),
-        namespace: 'plugin-css',
-      }))
+      builder.onResolve({ filter: /\.css\?inline$/ }, async args => {
+        const cssPath = args.path.slice(0, -'?inline'.length)
+        const resolved = await builder.resolve(cssPath, { resolveDir: args.resolveDir, kind: args.kind })
+        return { path: resolved.path, errors: resolved.errors, namespace: 'plugin-css' }
+      })
       builder.onLoad({ filter: /.*/, namespace: 'plugin-css' }, async args => ({
         contents: await readFile(args.path, 'utf8'),
         loader: 'text',

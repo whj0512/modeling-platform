@@ -1,6 +1,17 @@
 /** Copy for the file tree's workspace version and baseline actions. */
 /** English messages supplied by the visualizers plugin. */
 export const en = {
+  topoTitle: 'Workflow topology',
+  topoLoading: 'Loading workflow topology…',
+  topoUnavailable: 'This workflow run is unavailable.',
+  topoDisconnected: 'The workflow stream disconnected.',
+  'topo-pending': 'Pending',
+  'topo-running': 'Running',
+  'topo-awaiting-hitl': 'Awaiting review',
+  'topo-succeeded': 'Passed',
+  'topo-failed': 'Failed',
+  'topo-blocked': 'Blocked',
+  'topo-cancelled': 'Cancelled',
   history: 'Snapshots',
   import: 'Import baseline',
   historyTitle: 'Version history',
@@ -52,6 +63,17 @@ export const en = {
 
 /** Simplified Chinese messages supplied by the visualizers plugin. */
 export const zh: typeof en = {
+  topoTitle: '工作流拓扑',
+  topoLoading: '正在加载工作流拓扑…',
+  topoUnavailable: '此工作流运行记录不可用。',
+  topoDisconnected: '工作流实时连接已断开。',
+  'topo-pending': '待执行',
+  'topo-running': '运行中',
+  'topo-awaiting-hitl': '等待人工确认',
+  'topo-succeeded': '已通过',
+  'topo-failed': '失败',
+  'topo-blocked': '已阻断',
+  'topo-cancelled': '已取消',
   history: '版本快照',
   import: '导入新版文档',
   historyTitle: '版本快照与回滚',

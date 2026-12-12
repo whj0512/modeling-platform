@@ -11,7 +11,7 @@ import {
   skillNameSchema, skillRelationSchema, skillTreeSnapshotSchema,
 } from './skills.ts'
 import { promptTemplateSpecSchema, templateAutoContextSchema, templateCompileDraftSchema, templateFileSchema, templateWorkspaceRequestSchema } from './templates.ts'
-import { hitlScopeSchema, sessionPendingHitlSchema, workflowDefinitionSchema, workflowDiagnosticSchema, workflowRecordSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
+import { hitlScopeSchema, sessionPendingHitlSchema, workflowDefinitionSchema, workflowDiagnosticSchema, workflowRecordSchema, workflowReleaseRequestSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
 
 function endpoint<Request extends z.ZodType, Response extends z.ZodType>(request: Request, response: Response) {
   return { request, response: resultSchema(response) } as const
@@ -64,9 +64,14 @@ export const MODELING_RPC_ENDPOINTS = {
   }).readonly(), prompt),
   'modeling.workflows.list': endpoint(z.strictObject({ status: workflowStatusSchema.optional() }).readonly(), z.array(workflowRecordSchema).readonly()),
   'modeling.workflows.getVersion': endpoint(workflow.unwrap().extend({ version: z.string().min(1) }).readonly(), workflowDefinitionSchema),
+  'modeling.workflows.listVersions': endpoint(workflow, z.array(workflowDefinitionSchema).readonly()),
+  'modeling.workflows.getReferences': endpoint(workflow, z.array(workflowRecordSchema).readonly()),
+  'modeling.workflows.listEvaluators': endpoint(empty, z.array(identifierSchema).readonly()),
   'modeling.workflows.saveDraft': endpoint(workflowDefinitionSchema, workflowDefinitionSchema),
   'modeling.workflows.dryRun': endpoint(workflowDefinitionSchema, z.strictObject({ issues: z.array(workflowDiagnosticSchema).readonly() }).readonly()),
   'modeling.workflows.publish': endpoint(workflow.unwrap().extend({ version: z.string().min(1) }).readonly(), workflowDefinitionSchema),
+  'modeling.workflows.previewTemplate': endpoint(workflowDefinitionSchema, promptTemplateSpecSchema),
+  'modeling.workflows.publishRelease': endpoint(workflowReleaseRequestSchema, workflowDefinitionSchema),
   'modeling.workflows.archive': endpoint(workflow, workflowRecordSchema),
   'modeling.workflows.delete': endpoint(workflow, done),
   'modeling.workflows.getRunDetail': endpoint(run, workflowRunCheckpointSchema),

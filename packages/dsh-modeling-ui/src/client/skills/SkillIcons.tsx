@@ -281,3 +281,75 @@ export function EmptyCatalogIcon(props: SkillIconProps): ReactNode {
     </Svg>
   )
 }
+
+/**
+ * Renders a circular refresh arrow icon for reload triggers.
+ * @param props - icon size and optional class name.
+ * @returns a decorative SVG icon.
+ */
+export function RefreshIcon(props: SkillIconProps): ReactNode {
+  return (
+    <Svg {...props}>
+      <path d="M20 11a8 8 0 1 0 2 5.3" />
+      <path d="M20 4v7h-7" />
+    </Svg>
+  )
+}
+
+/**
+ * Renders a plus icon for creation actions.
+ * @param props - icon size and optional class name.
+ * @returns a decorative SVG icon.
+ */
+export function PlusIcon(props: SkillIconProps): ReactNode {
+  return (
+    <Svg {...props}>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </Svg>
+  )
+}
+
+/**
+ * Renders a back arrow icon for returning to parent views.
+ * @param props - icon size and optional class name.
+ * @returns a decorative SVG icon.
+ */
+export function ArrowLeftIcon(props: SkillIconProps): ReactNode {
+  return (
+    <Svg {...props}>
+      <path d="M19 12H5" />
+      <path d="m11 6-6 6 6 6" />
+    </Svg>
+  )
+}
+
+/**
+ * Renders a grid layout icon for automatic graph positioning.
+ * @param props - icon size and optional class name.
+ * @returns a decorative SVG icon.
+ */
+export function LayoutGridIcon(props: SkillIconProps): ReactNode {
+  return (
+    <Svg {...props}>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.2" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2" />
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2" />
+    </Svg>
+  )
+}
+
+/**
+ * Renders a checkmark circle icon for validation and passing status notices.
+ * @param props - icon size and optional class name.
+ * @returns a decorative SVG icon.
+ */
+export function CheckCircleIcon(props: SkillIconProps): ReactNode {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m8.5 12.2 2.3 2.3 4.7-4.8" />
+    </Svg>
+  )
+}

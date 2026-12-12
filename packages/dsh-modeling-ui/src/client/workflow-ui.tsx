@@ -86,7 +86,9 @@ export function registerWorkflowUi(ctx: Context, transport: ModelingClientTransp
   ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
     name: 'tool.call.toolview', key: 'modeling_run_workflow',
     inject: () => ({
-      transport, t, openChild: (child: string, parent: string) => {
+      transport, t,
+      openTopology: (address: string) => { ctx.sidebarRight.openResource(address) },
+      openChild: (child: string, parent: string) => {
         const query = new URLSearchParams({ parent, mode: 'continuable' })
         ctx.sidebarRight.openResource(
           'dsh-resource://subagentchat/session/' + encodeURIComponent(child) + '?' + query.toString(),

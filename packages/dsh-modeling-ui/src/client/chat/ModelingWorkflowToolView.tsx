@@ -32,6 +32,7 @@ type ModelingWorkflowToolViewProps = ViewPhase & {
   readonly transport: ModelingClientTransport
   readonly t: Locale
   readonly openChild: (childSessionId: string, parentSessionId: string) => void
+  readonly openTopology: (address: string) => void
 }
 
 function frozenResult(props: ViewPhase): WorkflowRunSummary | undefined {
@@ -95,11 +96,12 @@ function useRun(
  * @returns workflow transcript card.
  */
 export function ModelingWorkflowToolView(props: ModelingWorkflowToolViewProps) {
-  const { callId, phase, sessionId, transport, t, openFile, openChild } = props
+  const { callId, phase, sessionId, transport, t, openFile, openChild, openTopology } = props
   const frozen = frozenResult(props)
   const loaded = useRun(transport, phase, sessionId, callId, frozen?.runId)
   const runId = loaded?.runId ?? frozen?.runId
-  const live = props.useResource<'modeling'>(runId === undefined ? '' : buildModelingResourceUri({ kind: 'workflow-run', runId }))
+  const address = runId === undefined ? '' : buildModelingResourceUri({ kind: 'workflow-run', runId })
+  const live = props.useResource<'modeling'>(address)
   const [collaboration, setCollaboration] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [error, setError] = useState<string>()
@@ -171,16 +173,28 @@ export function ModelingWorkflowToolView(props: ModelingWorkflowToolViewProps) {
           <span className="modeling-workflow-progress-count" aria-hidden="true">{done}/{stageEntries.length}</span>
         </div>
       ) : null}
-      {stageEntries.length > 0 ? (
-        <div className="modeling-workflow-switch" role="group" aria-label={t('workflowTitle')}>
-          <button type="button" aria-pressed={!collaboration} onClick={() => { setCollaboration(false) }}>
-            <DetailsIcon size={13} />
-            <span>{t('workflowFocus')}</span>
-          </button>
-          <button type="button" aria-pressed={collaboration} onClick={() => { setCollaboration(true) }}>
-            <GraphIcon size={13} />
-            <span>{t('workflowCollaborate')}</span>
-          </button>
+      {stageEntries.length > 0 || address !== '' ? (
+        <div className="modeling-workflow-controls">
+          {stageEntries.length > 0 ? (
+            <div className="modeling-workflow-switch" role="group" aria-label={t('workflowTitle')}>
+              <button type="button" aria-pressed={!collaboration} onClick={() => { setCollaboration(false) }}>
+                <DetailsIcon size={13} />
+                <span>{t('workflowFocus')}</span>
+              </button>
+              <button type="button" aria-pressed={collaboration} onClick={() => { setCollaboration(true) }}>
+                <GraphIcon size={13} />
+                <span>{t('workflowCollaborate')}</span>
+              </button>
+            </div>
+          ) : null}
+          {address !== '' ? (
+            <button type="button" className="modeling-workflow-topo-btn" onClick={() => {
+              try { openTopology(address) } catch (_error) { setError(t('workflowRequestFailed')) }
+            }}>
+              <GraphIcon size={13} />
+              <span>{t('studioOpenTopo')}</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
       {files.length === 0 ? null : (

@@ -16,6 +16,9 @@ import { registerScenarioTemplates } from './templates/index.ts'
 import themeCss from './theme.css?inline'
 import { ModelingClientTransport } from './transport/client.ts'
 import { registerWorkflowUi } from './workflow-ui.tsx'
+import { registerWorkflowStudio } from './workflows/index.ts'
+import studioCss from './workflows/studio.css?inline'
+import flowCss from '@xyflow/react/dist/style.css?inline'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -37,11 +40,12 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = '@modeling/dsh-modeling-ui'
-    style.textContent = `${themeCss}\n${css}`
+    style.textContent = `${themeCss}\n${css}\n@scope (.modeling-studio-canvas) { ${flowCss} }\n${studioCss}`
     document.head.append(style)
     return () => { style.remove() }
   }, 'modeling-ui: styles')
   registerSkillAssetCenter(ctx, transport)
   registerScenarioTemplates(ctx, transport)
   registerWorkflowUi(ctx, transport)
+  registerWorkflowStudio(ctx, transport)
 }

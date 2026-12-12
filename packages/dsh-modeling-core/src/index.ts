@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 // Adds the native monotonic Tool guard to Cordis.
 import type {} from '@deepseek-ai/dsh-tools'
 import { graphdbConfigSchema } from '@modeling/dsh-modeling-protocol'
+import type { ProjectId } from '@modeling/dsh-modeling-protocol'
 import { z } from 'zod'
 
 import { ProjectVersionStore } from './projects/version-store.ts'
@@ -69,6 +70,7 @@ function nativeChildLimit(ctx: Context): number {
 export function apply(ctx: Context, config: z.infer<typeof Config>): void {
   const transport = new ModelingHostTransport(ctx, ctx.connection)
   let workflows: ModelingWorkflowService | undefined
+  let assertProjectIdle: ((projectId: ProjectId) => void) | undefined
   registerHealthChecks(transport)
   openModelingDomains(ctx, undefined, async function* (domain) {
     const activeWorkflows = workflows
@@ -85,10 +87,11 @@ export function apply(ctx: Context, config: z.infer<typeof Config>): void {
     const versions = new ProjectVersionStore(projects, config.retainRecentRuns)
     const guard = new ModelingWorkspaceGuard(projects, ctx.workingDirectory)
     ctx.effect(() => ctx.tools.guard(guard.check), 'modeling-core: original baseline guard')
-    registerProjectRoutes(transport, projects, versions)
+    registerProjectRoutes(transport, projects, versions, (projectId) => { assertProjectIdle?.(projectId) })
     registerBaselineUpload(transport, versions)
     const templates = new ModelingPromptTemplateService(
       tables.templates.table('templates'), projects, versions, config.defaultGraphdb, () => workflows?.extensionTemplates() ?? [],
+      id => workflows?.templateVersion(id),
     )
     await templates.seed()
     registerTemplateRoutes(transport, templates, async (value, signal) => {
@@ -123,7 +126,8 @@ export function apply(ctx: Context, config: z.infer<typeof Config>): void {
       'modeling-workflows: itemizer chunks gate',
     )
     const engine = new ModelingWorkflowEngine(tables.runs.table('runs'), service, projects, auth, runtime, config)
-    yield async () => { await engine.close(); await runtime.close() }
+    assertProjectIdle = (projectId) => { engine.assertProjectIdle(projectId) }
+    yield async () => { assertProjectIdle = undefined; await engine.close(); await runtime.close() }
     await engine.restore()
     runtime.bind(() => { engine.refreshCapacity() })
     ctx.effect(() => ctx.on('settings/document-updated', (namespace) => {

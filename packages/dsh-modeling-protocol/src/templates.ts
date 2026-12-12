@@ -36,6 +36,7 @@ const template = {
     forbiddenByDefault: z.array(graphdbOperationSchema).readonly(),
   }).readonly().optional(),
   source: z.enum(['builtin', 'workflow']),
+  workflowVersion: z.string().min(1).optional(),
 }
 
 /** Versioned prompt template targeting a native Skill or a workflow. */

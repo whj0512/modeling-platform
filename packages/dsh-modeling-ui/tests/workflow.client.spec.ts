@@ -29,7 +29,7 @@ describe('Phase 4 workflow UI', () => {
     const openFile = vi.fn()
     render(createElement(ModelingWorkflowToolView, {
       phase: 'result', sessionId: 'session-test', callId: 'call-test', transport, t, openFile,
-      openChild: () => {}, useResource: () => ({ status: 'none' as const, value: undefined, failure: undefined }),
+      openChild: () => {}, openTopology: () => {}, useResource: () => ({ status: 'none' as const, value: undefined, failure: undefined }),
       block: { isError: false, content: [{ type: 'text', text: JSON.stringify({
         runId: 'run-test', workflowName: 'Frozen workflow', workflowVersion: '1.0.0', outcome: 'succeeded',
         stageSummary: [{ stagePath: 'wf-1/extract', status: 'succeeded' }], gateSummary: [], deliverables: ['chunks.json'],

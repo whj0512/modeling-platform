@@ -1,7 +1,7 @@
 /** Exercises Phase 4 decisions, isolation, replay and scoped grants deterministically. */
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import {
   MODELING_ERROR_CODES, runIdSchema, skillNameSchema, workflowDefinitionSchema, workflowIdSchema, workflowRunCheckpointSchema,
@@ -100,6 +100,23 @@ function observe<T>(engine: ModelingWorkflowEngine, read: () => T | undefined): 
 }
 
 describe('Phase 4 workflow execution', () => {
+  it('runs a separate Merge with the inputs captured by its completed ForEach', async () => {
+    const items = [{ key: 'a', values: { featureDir: 'feature-a' } }, { key: 'b', values: { featureDir: 'feature-b' } }]
+    const batchItems = vi.fn(() => Promise.resolve(items))
+    const merge = vi.fn(() => Promise.resolve())
+    const f = await fixture({ batchItems, merge })
+    const definition = graph([
+      { kind: 'foreach', nodeId: 'batch', label: 'Batch work', itemsBinding: 'items', bodyNodeId: skill.nodeId },
+      skill,
+      { kind: 'merge', nodeId: 'merge', label: 'Merge batch results', batchNodeId: 'batch' },
+    ], { edges: [{ fromNodeId: 'batch', toNodeId: 'merge' }] })
+    await f.catalog.seed([{ definition }])
+    const result = await f.start(definition)
+    expect(result.stages['fixture/merge']?.status).toBe('succeeded')
+    expect(batchItems).toHaveBeenCalledTimes(1)
+    expect(merge).toHaveBeenCalledExactlyOnceWith(items.map(item => item.values), expect.objectContaining({ stagePath: 'fixture/merge' }))
+  })
+
   it('refreshes the itemization shortcuts of existing built-in releases without replacing their graphs', async () => {
     const f = await fixture()
     await f.catalog.seed(builtinWorkflows.map(({ definition }) => ({ definition })))
@@ -576,5 +593,234 @@ describe('Phase 4 workflow execution', () => {
     const testcaseGate = blockedRun.gateResults.find(gate => gate.stagePath === 'wf-2/check-testcases')
     expect(testcaseGate?.passed).toBe(false)
     expect(testcaseGate?.details.blockers).toEqual(['C3', 'F3'])
+  })
+
+  it('allows disjoint wf-2 runs concurrently in one project while enforcing shared FIFO concurrency and scope conflicts', async () => {
+    let active = 0
+    let peak = 0
+    let releaseBatch = () => {}
+    const batchReady = new Promise<void>((resolve) => { releaseBatch = resolve })
+    let entered = 0
+
+    const f = await fixture({
+      async executeSkill(node, { project, values }, onChild) {
+        await onChild('child-' + node.nodeId)
+        const relDir = typeof values.featureDir === 'string'
+          ? values.featureDir
+          : typeof values.featureMdPath === 'string' ? posix.dirname(values.featureMdPath) : 'feat'
+        const dir = join(project.workspaceRoot, relDir)
+        if (node.nodeId === 'context') {
+          active++
+          peak = Math.max(peak, active)
+          entered++
+          if (entered === 3) releaseBatch()
+          try {
+            await batchReady
+          } finally {
+            active--
+          }
+        }
+        await mkdir(join(dir, 'testcase'), { recursive: true })
+        if (node.nodeId === 'align') {
+          await writeFile(join(dir, 'alignment_result.json'), JSON.stringify({
+            coverage: [{ status: 'covered' }], blocking_requirement_ids: [],
+          }))
+          await writeFile(join(dir, 'alignment_grammar_validation.json'), JSON.stringify({
+            passed: true, strict: true, grammar_runtime_ready: true,
+            grammar_copies_synchronized: true, checker_copy_synchronized: true, upstream_requirements_unchanged: true,
+          }))
+        }
+        if (node.nodeId === 'testcases') {
+          await writeFile(join(dir, 'testcase', 'selfcheck_report.json'), JSON.stringify({
+            execution_mode: 'formal', total: 25, passed: 25, failed: [],
+          }))
+        }
+        return { summary: node.label, artifactPaths: [], childSessionId: 'child-' + node.nodeId }
+      },
+    }, true)
+    await f.catalog.seed(builtinWorkflows)
+
+    const features = ['5.1轮端扭矩限制', '5.2加速踏板控制', '5.3制动能量回收', '5.4蠕行控制']
+    const runs = await Promise.all(features.map((dir, index) => f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+      input: { featureMdPath: `${dir}/${dir}.md` },
+    }, `session-${index}`, `call-${index}`, f.workspace.signal)))
+
+    expect(peak).toBe(3)
+    expect(runs.every(run => run.status === 'succeeded')).toBe(true)
+    expect(new Set(runs.map(run => run.runId)).size).toBe(4)
+  })
+
+  it('rejects overlapping feature paths, project-exclusive runs, and rollback/baseline mutations while a feature run is active', async () => {
+    let releaseFirst = () => {}
+    const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve })
+    let firstStarted = () => {}
+    const startedFirst = new Promise<void>((resolve) => { firstStarted = resolve })
+    let releaseSibling = () => {}
+    const holdSibling = new Promise<void>((resolve) => { releaseSibling = resolve })
+
+    const f = await fixture({
+      async executeSkill(node, { project, values }, onChild) {
+        await onChild('child-' + node.nodeId)
+        const relDir = typeof values.featureDir === 'string'
+          ? values.featureDir
+          : typeof values.featureMdPath === 'string' ? posix.dirname(values.featureMdPath) : 'feat'
+        const dir = join(project.workspaceRoot, relDir)
+        if (node.nodeId === 'context' && relDir === '3.3充放电显示') {
+          firstStarted()
+          await holdFirst
+        }
+        if (node.nodeId === 'context' && relDir === '3.30其他功能') {
+          await holdSibling
+        }
+        await mkdir(join(dir, 'testcase'), { recursive: true })
+        if (node.nodeId === 'align') {
+          await writeFile(join(dir, 'alignment_result.json'), JSON.stringify({
+            coverage: [{ status: 'covered' }], blocking_requirement_ids: [],
+          }))
+          await writeFile(join(dir, 'alignment_grammar_validation.json'), JSON.stringify({
+            passed: true, strict: true, grammar_runtime_ready: true,
+            grammar_copies_synchronized: true, checker_copy_synchronized: true, upstream_requirements_unchanged: true,
+          }))
+        }
+        if (node.nodeId === 'testcases') {
+          await writeFile(join(dir, 'testcase', 'selfcheck_report.json'), JSON.stringify({
+            execution_mode: 'formal', total: 25, passed: 25, failed: [],
+          }))
+        }
+        return { summary: node.label, artifactPaths: [], childSessionId: 'child-' + node.nodeId }
+      },
+    }, true)
+    await f.catalog.seed(builtinWorkflows)
+
+    const primary = f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+      input: { featureMdPath: '3.3充放电显示/3.3充放电显示.md' },
+    }, 'session-a', 'call-a', f.workspace.signal)
+    await startedFirst
+
+    await expect(f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+      input: { featureMdPath: '3.3充放电显示/3.3充放电显示.md' },
+    }, 'session-b', 'call-same', f.workspace.signal)).rejects.toMatchObject({ code: MODELING_ERROR_CODES.CONFLICT })
+
+    await expect(f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+      input: { featureMdPath: '3.3充放电显示/3.3.7剩余充电时间/3.3.7.md' },
+    }, 'session-b', 'call-nested', f.workspace.signal)).rejects.toMatchObject({ code: MODELING_ERROR_CODES.CONFLICT })
+
+    await expect(f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-3'), workspaceRoot: f.workspace.root,
+    }, 'session-b', 'call-wf3', f.workspace.signal)).rejects.toMatchObject({ code: MODELING_ERROR_CODES.CONFLICT })
+
+    expect(() => { f.first.assertProjectIdle(f.workspace.projectId) })
+      .toThrow(/already running or awaiting approval/)
+
+    const sibling = f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+      input: { featureMdPath: '3.30其他功能/3.30其他功能.md' },
+    }, 'session-b', 'call-sibling', f.workspace.signal)
+
+    releaseFirst()
+    releaseSibling()
+    const [primaryDone, siblingDone] = await Promise.all([primary, sibling])
+    expect(primaryDone.status).toBe('succeeded')
+    expect(siblingDone.status).toBe('succeeded')
+    expect(() => { f.first.assertProjectIdle(f.workspace.projectId) }).not.toThrow()
+  })
+
+  it('blocks feature runs while a project-exclusive workflow is awaiting HITL and binds ttlSnapshotId in wf-3', async () => {
+    let observedSnapshot: unknown
+    const f = await fixture({
+      snapshot: trigger => Promise.resolve(trigger === 'ttl-generated' ? 'snap-2026-12-05t00-00-00-000z' : undefined),
+      graphdb(_operation, _scope, _token, context) {
+        if (context.values.ttlSnapshotId !== undefined) observedSnapshot = context.values.ttlSnapshotId
+        return Promise.resolve({ summary: 'done', artifactPaths: [] })
+      },
+      executeSkill(node, _context, onChild) {
+        void onChild('child-' + node.nodeId)
+        return Promise.resolve({
+          summary: node.label, artifactPaths: [],
+          ...(node.nodeId === 'ttl' ? { bindings: { ttlPath: 'output/abox.ttl' } } : {}),
+        })
+      },
+    }, true)
+    await f.catalog.seed(builtinWorkflows)
+
+    const parked = observe(f.first, () => f.first.pending('session')[0])
+    const wf3Task = f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-3'), workspaceRoot: f.workspace.root,
+    }, 'session', 'call-wf3', f.workspace.signal)
+    const uploadGate = await parked
+
+    await expect(f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+      input: { featureMdPath: '5.1/5.1.md' },
+    }, 'session-2', 'call-wf2-blocked', f.workspace.signal)).rejects.toMatchObject({ code: MODELING_ERROR_CODES.CONFLICT })
+
+    await f.first.resolveHitl({
+      runId: uploadGate.runId, gateId: uploadGate.request.gateId, decision: 'approved', confirmedScope: uploadGate.request.scopeDetail,
+    })
+    const inferGate = await observe(f.first, () => f.first.pending('session').find(item => item.request.stagePath.endsWith('/authorize-inference')))
+    await f.first.resolveHitl({
+      runId: inferGate.runId, gateId: inferGate.request.gateId, decision: 'approved', confirmedScope: inferGate.request.scopeDetail,
+    })
+    expect((await wf3Task).status).toBe('succeeded')
+    expect(observedSnapshot).toBe('snap-2026-12-05t00-00-00-000z')
+  })
+
+  it('shares Root Session hostSlots FIFO across concurrent wf-2 runs without exceeding session capacity', async () => {
+    let activeInSession = 0
+    let peakInSession = 0
+    const capacity = { refresh: () => {} }
+    const f = await fixture({
+      hostSlots: () => Math.max(0, 1 - activeInSession),
+      async executeSkill(node, { project, values }, onChild) {
+        activeInSession++
+        peakInSession = Math.max(peakInSession, activeInSession)
+        try {
+          await onChild('child-' + node.nodeId)
+          await Promise.resolve()
+          const relDir = typeof values.featureMdPath === 'string' ? posix.dirname(values.featureMdPath) : 'feat'
+          const dir = join(project.workspaceRoot, relDir)
+          await mkdir(join(dir, 'testcase'), { recursive: true })
+          if (node.nodeId === 'align') {
+            await writeFile(join(dir, 'alignment_result.json'), JSON.stringify({
+              coverage: [{ status: 'covered' }], blocking_requirement_ids: [],
+            }))
+            await writeFile(join(dir, 'alignment_grammar_validation.json'), JSON.stringify({
+              passed: true, strict: true, grammar_runtime_ready: true,
+              grammar_copies_synchronized: true, checker_copy_synchronized: true, upstream_requirements_unchanged: true,
+            }))
+          }
+          if (node.nodeId === 'testcases') {
+            await writeFile(join(dir, 'testcase', 'selfcheck_report.json'), JSON.stringify({
+              execution_mode: 'formal', total: 25, passed: 25, failed: [],
+            }))
+          }
+          return { summary: node.label, artifactPaths: [], childSessionId: 'child-' + node.nodeId }
+        } finally {
+          activeInSession--
+          capacity.refresh()
+        }
+      },
+    }, true)
+    capacity.refresh = () => { f.first.refreshCapacity() }
+    await f.catalog.seed(builtinWorkflows)
+
+    const [runA, runB] = await Promise.all([
+      f.first.startRun({
+        workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+        input: { featureMdPath: 'featA/featA.md' },
+      }, 'shared-session', 'call-a', f.workspace.signal),
+      f.first.startRun({
+        workflowId: workflowIdSchema.parse('wf-2'), workspaceRoot: f.workspace.root,
+        input: { featureMdPath: 'featB/featB.md' },
+      }, 'shared-session', 'call-b', f.workspace.signal),
+    ])
+
+    expect(peakInSession).toBe(1)
+    expect(runA.status).toBe('succeeded')
+    expect(runB.status).toBe('succeeded')
   })
 })

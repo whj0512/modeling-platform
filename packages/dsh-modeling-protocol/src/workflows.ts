@@ -6,6 +6,7 @@ import { identifierSchema, jsonObjectSchema, modelingErrorCodeSchema, recordSche
 import { projectIdSchema, runIdSchema, workflowIdSchema } from './identities.ts'
 import { relativePathSchema, snapshotTriggerSchema } from './projects.ts'
 import { ioContractSchema, skillNameSchema } from './skills.ts'
+import { promptTemplateSpecSchema } from './templates.ts'
 
 /** Supported gate predicates evaluated against Skill outputs. */
 export const gateEvaluationRuleSchema = z.discriminatedUnion('kind', [
@@ -36,7 +37,7 @@ export type HitlScope = z.infer<typeof hitlScopeSchema>
 
 const node = { nodeId: identifierSchema, label: z.string().min(1) }
 
-/** The six supported workflow node types. */
+/** Executable stages and control nodes supported by modeling workflows. */
 export const workflowNodeSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...node, kind: z.literal('skill'), skillName: skillNameSchema, args: jsonObjectSchema.optional(),
@@ -49,6 +50,7 @@ export const workflowNodeSchema = z.discriminatedUnion('kind', [
     concurrency: z.int().positive().optional(), mergeRelationDeltas: z.boolean().optional(),
   }).readonly(),
   z.strictObject({ ...node, kind: z.literal('gate'), rule: gateEvaluationRuleSchema }).readonly(),
+  z.strictObject({ ...node, kind: z.literal('merge'), batchNodeId: identifierSchema }).readonly(),
   z.strictObject({
     ...node, kind: z.literal('loop'), bodyNodeId: identifierSchema, until: gateEvaluationRuleSchema, maxRetries: z.int().nonnegative().optional(),
   }).readonly(),
@@ -80,6 +82,9 @@ export const workflowRecordSchema = z.strictObject({
   label: z.string().min(1),
   status: workflowStatusSchema,
   latestPublishedVersion: z.string().min(1).optional(),
+  latestDraftVersion: z.string().min(1).optional(),
+  studioReleases: z.array(z.string().min(1)).readonly().optional(),
+  deleted: z.literal(true).optional(),
   updatedAt: timestampSchema,
 }).readonly()
 /** Durable workflow catalog metadata. */
@@ -97,9 +102,36 @@ export const workflowDefinitionSchema = z.strictObject({
   exposedContract: ioContractSchema,
   subWorkflowRefs: z.array(workflowReferenceSchema).readonly(),
   promptTemplateId: identifierSchema.optional(),
+  releaseNotes: z.string().optional(),
+  positions: z.record(identifierSchema, z.strictObject({ x: z.number(), y: z.number() }).readonly()).readonly().optional(),
 }).readonly()
 /** Persisted workflow graph of a particular version. */
 export type WorkflowDefinition = z.infer<typeof workflowDefinitionSchema>
+
+/** SemVer for newly published studio releases, normalized to the stored form. */
+export const workflowSemverSchema = z.string().trim().regex(
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/,
+).refine(value => !(value.split('+')[0]?.match(/^[^-]+-(.+)$/)?.[1]?.split('.') ?? []).some(part => /^0\d+$/.test(part)))
+  .transform(value => value.replace(/^v/, ''))
+
+/** User-editable copy for the template generated from the graph contract. */
+export const workflowTemplateOptionsSchema = promptTemplateSpecSchema.options[0].unwrap().pick({
+  slashName: true, label: true, aliases: true, immutableGuardrails: true,
+}).extend({
+  slotCopy: z.record(identifierSchema, z.strictObject({
+    label: z.string().min(1), placeholder: z.string().optional(),
+  }).readonly()).readonly().optional(),
+}).readonly()
+/** Copy supplied by the workflow publication wizard. */
+export type WorkflowTemplateOptions = z.infer<typeof workflowTemplateOptionsSchema>
+
+/** Publishes a studio draft as a new immutable release. */
+export const workflowReleaseRequestSchema = z.strictObject({
+  definition: workflowDefinitionSchema, version: workflowSemverSchema, releaseNotes: z.string(),
+  template: workflowTemplateOptionsSchema,
+}).readonly()
+/** Complete payload for a studio publication. */
+export type WorkflowReleaseRequest = z.infer<typeof workflowReleaseRequestSchema>
 
 /** Run and stage lifecycle states, including durable HITL suspension. */
 export const workflowRunStatusSchema = z.enum(['pending', 'running', 'awaiting-hitl', 'succeeded', 'failed', 'blocked', 'cancelled'])
@@ -204,6 +236,7 @@ export type SessionPendingHitl = z.infer<typeof sessionPendingHitlSchema>
 export const workflowDiagnosticSchema = z.strictObject({
   severity: z.enum(['error', 'warning']), code: modelingErrorCodeSchema, message: z.string(),
   path: z.array(z.string()).readonly(),
+  nodePath: z.array(z.string()).readonly().optional(),
 }).readonly()
 /** A static validation diagnosis. */
 export type WorkflowDiagnostic = z.infer<typeof workflowDiagnosticSchema>

@@ -1,7 +1,9 @@
 /** Locale strings for the Skill catalog and its actions. */
+import { studioEn, studioZh } from './workflows/copy.ts'
 
 /** English copy for the asset center. */
 export const en = {
+  ...studioEn,
   workflowTitle: 'Modeling workflow',
   workflowPreparing: 'Preparing workflow…',
   workflowFocus: 'Summary',
@@ -127,6 +129,7 @@ export const en = {
 
 /** Simplified Chinese copy for the asset center. */
 export const zh: Readonly<Record<keyof typeof en, string>> = {
+  ...studioZh,
   workflowTitle: '建模工作流',
   workflowPreparing: '正在准备工作流…',
   workflowFocus: '聚焦摘要',

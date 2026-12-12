@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { graphdbConfigSchema, promptTemplateSpecSchema } from '@modeling/dsh-modeling-protocol'
 import type {
-  ModelingRpcResult, PromptTemplateSpec, TemplateAutoContext, TemplateCompileDraft, TemplateFile, TemplateInputUploadQuery,
+  ModelingRpcResult, PromptTemplateSpec, TemplateAutoContext, TemplateCompileDraft, TemplateFile, TemplateInputUploadQuery, WorkflowId,
 } from '@modeling/dsh-modeling-protocol'
 
 import { assertActivePath, managedPath, projectError, workspaceRootPath } from '../projects/path-safety.ts'
@@ -119,6 +119,7 @@ function formatTarget(
 ) {
   const variant = template.templateId === 'model-graphdb-upload' ? '1.0.0+append-abox'
     : template.templateId === 'model-ontology-infer' ? '1.0.0+run-inference' : undefined
+  const version = variant ?? template.workflowVersion
   if (template.targetKind === 'workflow' || variant !== undefined) {
     const { explicitAuth: _confirmation, ...values } = slots
     const input = { ...values, ...destination }
@@ -126,7 +127,7 @@ function formatTarget(
       '请调用 modeling_run_workflow，以此参数块作为工作流输入。',
       JSON.stringify({
         workflowId: variant === undefined ? template.targetId : 'wf-3',
-        workspaceRoot: context.workspaceRoot, input, ...(variant === undefined ? {} : { version: variant }),
+        workspaceRoot: context.workspaceRoot, input, ...(version === undefined ? {} : { version }),
       }, null, 2),
       ...(variant === undefined ? [] : ['请在根会话审批面板确认范围，由 Host 签发一次性 Token。']),
     ]
@@ -181,6 +182,7 @@ export class ModelingPromptTemplateService {
    * @param versions - source of local GraphDB drift status.
    * @param defaultGraphdb - plugin default destination.
    * @param extensionTemplates - current workflow extension contributions.
+   * @param workflowVersion - current visible release for a staged workflow shortcut.
    */
   constructor(
     private readonly table: Pick<KvTable<string, PromptTemplateSpec>, 'get' | 'entries' | 'put' | 'delete'>,
@@ -188,6 +190,7 @@ export class ModelingPromptTemplateService {
     private readonly versions: Pick<ProjectVersionStore, 'graphdbSyncStatus'>,
     private readonly defaultGraphdb: Destination,
     private readonly extensionTemplates: () => readonly PromptTemplateSpec[] = () => [],
+    private readonly workflowVersion: (id: WorkflowId) => string | undefined = () => undefined,
   ) {}
 
   /**
@@ -207,8 +210,14 @@ export class ModelingPromptTemplateService {
    * @returns current catalog.
    */
   list(): readonly PromptTemplateSpec[] {
-    const derived = [...this.table.entries()].flatMap(([id, spec]) => !builtinIds.has(id) && spec.source === 'workflow' ? [spec] : [])
-    const current = [...builtinScenarios, ...derived]
+    const derived = new Map<string, PromptTemplateSpec>()
+    for (const [, spec] of this.table.entries()) {
+      if (spec.targetKind !== 'workflow' || spec.source !== 'workflow' || builtinIds.has(spec.templateId)) continue
+      const visible = spec.workflowVersion === undefined ? !derived.has(spec.templateId)
+        : this.workflowVersion(spec.targetId) === spec.workflowVersion
+      if (visible) derived.set(spec.templateId, spec)
+    }
+    const current = [...builtinScenarios, ...derived.values()]
     for (const entry of this.extensionTemplates()) {
       if (reservedCommands.has(entry.slashName)) continue
       if (current.some(template => template.templateId === entry.templateId || template.slashName === entry.slashName)) continue
@@ -230,12 +239,14 @@ export class ModelingPromptTemplateService {
     const template = parsed.data
     const publication = this.publication.then(async () => {
       if (builtinIds.has(template.templateId) || reservedCommands.has(template.slashName)
-        || this.list().some(item => item.templateId !== template.templateId && item.slashName === template.slashName)
+        || this.list().some(item => (item.templateId !== template.templateId && item.slashName === template.slashName)
+          || (item.templateId === template.templateId && item.targetId !== template.targetId))
         || this.table.get(template.templateId)?.source === 'builtin') {
         throw projectError('CONFLICT', 'The template ID or slash name is reserved', { templateId: template.templateId })
       }
-      if (JSON.stringify(this.table.get(template.templateId)) === JSON.stringify(template)) return
-      await this.table.put(template.templateId, template)
+      const key = template.workflowVersion === undefined ? template.templateId : template.templateId + '@' + template.workflowVersion
+      if (JSON.stringify(this.table.get(key)) === JSON.stringify(template)) return
+      await this.table.put(key, template)
     })
     this.publication = publication.then(() => {}, () => {})
     await publication

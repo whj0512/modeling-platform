@@ -2349,6 +2349,23 @@ html[data-platform='darwin'] .modeling-skill-header {
   flex-shrink: 0;
 }
 
+.modeling-workflow-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.modeling-workflow-topo-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-color: var(--modeling-accent-border);
+  background: var(--modeling-accent-soft);
+  color: var(--modeling-accent);
+  font-size: 12px;
+}
+
 .modeling-workflow-switch {
   display: inline-flex;
   align-self: flex-start;
@@ -2787,6 +2804,7 @@ html[data-platform='darwin'] .modeling-skill-header {
     color: var(--modeling-accent);
   }
 
+  .modeling-workflow-topo-btn:hover:not(:disabled),
   .modeling-workflow-child-btn:hover:not(:disabled),
   .modeling-workflow-retry-btn:hover:not(:disabled) {
     background: var(--modeling-accent-soft-strong);

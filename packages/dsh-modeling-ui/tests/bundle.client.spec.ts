@@ -101,6 +101,7 @@ describe('Phase 2 Client plugin lifecycle', () => {
       expect(entry.id).toBe('@modeling/dsh-modeling-' + pkg)
       const factoryRequire = vi.fn((id: string) => {
         if (id === 'react') return react
+        if (id === 'react-dom') return {}
         if (id === 'react/jsx-runtime') return jsxRuntime
         if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
         throw new Error('Unexpected client dependency: ' + id)
@@ -113,6 +114,24 @@ describe('Phase 2 Client plugin lifecycle', () => {
         expect(factoryRequire).toHaveBeenCalledWith('@deepseek-ai/dsh-client-ui-primitives')
       }
       expect(document.head.querySelector('style[data-plugin^="@modeling/"]')).toBeNull()
+      if (pkg === 'ui' && result !== null && typeof result === 'object' && 'apply' in result) {
+        const applyBuilt = result.apply
+        if (typeof applyBuilt !== 'function') throw new Error('Missing built apply')
+        const { ctx } = mockClient()
+        const fiber = ctx.plugin((scope) => { Reflect.apply(applyBuilt, undefined, [scope]) })
+        try {
+          await fiber.await()
+          const cssText = document.head.querySelector('style[data-plugin="@modeling/dsh-modeling-ui"]')?.textContent ?? ''
+          const nodeRule = /\.modeling-studio\s+\.modeling-studio-node\s*\{([^}]*)\}/.exec(cssText)?.[1]
+          expect(nodeRule).toBeDefined()
+          expect(nodeRule).not.toMatch(/\bposition\s*:/)
+          expect(nodeRule).not.toMatch(/\boverflow\s*:\s*hidden/)
+          expect(/\.modeling-studio-canvas\s+\.react-flow__handle\s*\{([^}]*)\}/.exec(cssText)?.[1]).toMatch(/\bz-index\s*:\s*[1-9]/)
+        } finally {
+          await fiber.dispose()
+        }
+        expect(document.head.querySelector('style[data-plugin^="@modeling/"]')).toBeNull()
+      }
     }
   })
 })

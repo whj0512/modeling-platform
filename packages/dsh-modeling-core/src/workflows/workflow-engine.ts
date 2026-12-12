@@ -11,6 +11,7 @@ import type {
 
 import { managedPath, projectError } from '../projects/path-safety.ts'
 import type { ModelingProjectService } from '../projects/project-service.ts'
+import { below } from '../projects/workspace-files.ts'
 import { ConcurrencyPool } from './concurrency-pool.ts'
 import { evaluateGate } from './gate-evaluator.ts'
 import type { GateEvaluation } from './gate-evaluator.ts'
@@ -58,7 +59,7 @@ export interface WorkflowRuntime {
   readonly batchItems: (binding: string, context: WorkflowStageContext) => Promise<readonly BatchInput[]>
   readonly merge: (items: readonly Values[], context: WorkflowStageContext) => Promise<void>
   readonly lockItemization: (context: WorkflowStageContext) => Promise<readonly string[]>
-  readonly snapshot: (trigger: NonNullable<NodeOf<'skill'>['snapshotAfter']>, context: WorkflowStageContext) => Promise<void>
+  readonly snapshot: (trigger: NonNullable<NodeOf<'skill'>['snapshotAfter']>, context: WorkflowStageContext) => Promise<string | void>
   readonly graphdbScope: (context: WorkflowStageContext) => Pick<Scope, 'repoUrl' | 'repoId'>
   readonly graphdb: (
     operation: GraphdbOperation, scope: Scope, token: string, context: WorkflowStageContext,
@@ -74,10 +75,14 @@ export interface WorkflowEngineConfig {
 
 class Suspension extends Error {}
 
+/** Mutual-exclusion scope acquired by a workflow run inside its project. */
+export type WorkflowLockScope =
+  | { readonly kind: 'project-exclusive' }
+  | { readonly kind: 'feature-scoped'; readonly featureDir: string }
+
 interface ActiveRun {
   readonly id: RunId
   readonly controller: AbortController
-  readonly pool: ConcurrencyPool
   readonly tokens: Map<GraphdbOperation, { readonly token: string; readonly scope: Scope }>
   task?: Promise<Checkpoint>
   writes: Promise<void>
@@ -86,7 +91,58 @@ interface ActiveRun {
 const terminal = new Set<Status>(['succeeded', 'failed', 'blocked', 'cancelled'])
 const pathInputs = new Set(['source', 'mineruMd', 'sourceDoc', 'featureMdPath', 'featureDir', 'ttlPath', 'chunksJson', 'relationsJson', 'outputTtlPath'])
 const executionInputs = new Set(['exitCode', 'childSessionId', '__proto__', 'constructor', 'prototype'])
+const projectWideSkills = new Set([
+  'requirement-chunk-segment', 'requirement-chunk-extract', 'requirement-itemizer',
+  'dsl-to-ttl', 'graphdb-upload', 'relation-inference', 'relations-query', 'requirement-to-ontology',
+])
 const statusOf = (details: Values | undefined, key: string) => Object.hasOwn(details ?? {}, key) ? details?.[key] : undefined
+
+function featureScopeDirectory(values: Values): string | undefined {
+  if (typeof values.featureDir === 'string' && values.featureDir !== '.') {
+    return relativePathSchema.safeParse(values.featureDir).data
+  }
+  if (typeof values.featureMdPath !== 'string') return undefined
+  const parsed = relativePathSchema.safeParse(values.featureMdPath).data
+  if (parsed === undefined) return undefined
+  const directory = posix.dirname(parsed)
+  return directory === '.' ? undefined : relativePathSchema.safeParse(directory).data
+}
+
+function isProjectExclusiveGraph(
+  definition: WorkflowDefinition,
+  resolveReference: (reference: WorkflowReference) => WorkflowDefinition,
+  visited = new Set<string>(),
+): boolean {
+  const key = definition.workflowId + '@' + definition.version
+  if (visited.has(key)) return false
+  visited.add(key)
+  if (definition.edges.some(edge => Object.hasOwn(edge.bindings ?? {}, 'featureDir')
+    || Object.hasOwn(edge.bindings ?? {}, 'featureMdPath'))) return true
+  for (const node of definition.nodes) {
+    if (node.kind === 'foreach') return true
+    if (node.kind === 'hitl' && (node.lockItemization === true || node.request.kind === 'graphdb-auth')) return true
+    if (node.kind === 'skill' && (node.lockItemization === true || privilegedOperations.has(node.skillName) || projectWideSkills.has(node.skillName))) {
+      return true
+    }
+    if (node.kind === 'subworkflow' && isProjectExclusiveGraph(resolveReference(node.reference), resolveReference, visited)) return true
+  }
+  return false
+}
+
+function resolveLockScope(
+  definition: WorkflowDefinition,
+  rootArgs: Values,
+  resolveReference: (reference: WorkflowReference) => WorkflowDefinition,
+): WorkflowLockScope {
+  if (isProjectExclusiveGraph(definition, resolveReference)) return { kind: 'project-exclusive' }
+  const featureDir = featureScopeDirectory(rootArgs)
+  return featureDir === undefined ? { kind: 'project-exclusive' } : { kind: 'feature-scoped', featureDir }
+}
+
+function scopesConflict(left: WorkflowLockScope, right: WorkflowLockScope): boolean {
+  if (left.kind === 'project-exclusive' || right.kind === 'project-exclusive') return true
+  return below(left.featureDir, right.featureDir) || below(right.featureDir, left.featureDir)
+}
 
 function normalizePaths(root: string, input: Values): Values {
   return Object.fromEntries(Object.entries(input).filter(([key]) => !executionInputs.has(key)).map(([key, value]) => {
@@ -153,7 +209,8 @@ export class ModelingWorkflowEngine {
   private readonly listeners = new Set<() => void>()
   private readonly decisions = new Set<RunId>()
   private readonly starting = new Set<string>()
-  private readonly startingProjects = new Set<Checkpoint['projectId']>()
+  private readonly admitting = new Map<RunId, { readonly projectId: Checkpoint['projectId']; readonly scope: WorkflowLockScope }>()
+  private readonly pool: ConcurrencyPool
   private closing = false
 
   /**
@@ -172,7 +229,9 @@ export class ModelingWorkflowEngine {
     private readonly authorization: ModelingHitlAuthorization,
     private readonly runtime: WorkflowRuntime,
     private readonly config: WorkflowEngineConfig,
-  ) {}
+  ) {
+    this.pool = new ConcurrencyPool(this.config.maxConcurrency, sessionId => this.runtime.hostSlots(sessionId))
+  }
 
   /**
    * Recovers suspended runs from storage and closes interrupted writes visibly.
@@ -230,10 +289,18 @@ export class ModelingWorkflowEngine {
   }
 
   /**
-   * Rechecks active FIFOs after native children release or occupy Host capacity.
+   * Rechecks the shared FIFO queue after native children release or occupy Host capacity.
    */
   refreshCapacity(): void {
-    for (const state of this.active.values()) state.pool.refresh()
+    this.pool.refresh()
+  }
+
+  /**
+   * Rejects destructive project-level workspace operations while any workflow is active.
+   * @param projectId - target project.
+   */
+  assertProjectIdle(projectId: Checkpoint['projectId']): void {
+    this.assertScopeFree(projectId, { kind: 'project-exclusive' })
   }
 
   /**
@@ -254,7 +321,6 @@ export class ModelingWorkflowEngine {
     let id: RunId
     try {
       const project = await this.projects.resolveByWorkspace(input.workspaceRoot, signal)
-      this.assertProjectFree(project.projectId)
       const root = this.catalog.resolve(input.version === undefined ? { kind: 'follow-latest', workflowId: input.workflowId }
         : { kind: 'pinned', workflowId: input.workflowId, version: input.version })
       const versions: Record<string, string> = {}
@@ -263,24 +329,29 @@ export class ModelingWorkflowEngine {
         versions[this.referenceKey(reference)] = child.version
         return child
       })
+      const rootArgs = normalizePaths(project.workspaceRoot, input.input ?? {})
+      const scope = resolveLockScope(root, rootArgs, (reference) => {
+        const pinned = versions[this.referenceKey(reference)]
+        return pinned === undefined ? this.catalog.resolve(reference) : this.catalog.getVersion(reference.workflowId, pinned)
+      })
       id = runIdSchema.parse('run-' + randomBytes(16).toString('hex'))
       const run: Checkpoint = {
         recordSchemaVersion: 1, runId: id, sessionId, parentToolCallId: callId, projectId: project.projectId,
         workflowId: root.workflowId, workflowVersion: root.version, workflowName: root.label, status: 'pending',
-        rootArgs: normalizePaths(project.workspaceRoot, input.input ?? {}),
-        resolvedVersions: versions, stages: {}, dialogueTurns: [], gateResults: [], deliverables: [],
+        rootArgs, resolvedVersions: versions, stages: {}, dialogueTurns: [], gateResults: [], deliverables: [],
         updatedAt: new Date().toISOString(),
       }
+      this.assertScopeFree(project.projectId, scope)
+      this.admitting.set(id, { projectId: project.projectId, scope })
       const state = this.state(run)
-      if (this.startingProjects.has(project.projectId)) {
-        throw projectError('CONFLICT', 'A workflow is already being admitted for this project')
-      }
-      this.startingProjects.add(project.projectId)
       try {
         await this.write(state, () => run, run)
         this.launch(state, project)
+      } catch (error) {
+        this.active.delete(id)
+        throw error
       } finally {
-        this.startingProjects.delete(project.projectId)
+        this.admitting.delete(id)
       }
     } finally {
       this.starting.delete(invocation)
@@ -346,27 +417,33 @@ export class ModelingWorkflowEngine {
    */
   async retryBatchItem(request: Retry): Promise<Checkpoint> {
     const run = this.get(request.runId)
-    this.assertProjectFree(run.projectId, run.runId)
+    const scope = this.scopeOfRun(run)
     const batch = run.stages[request.stagePath]?.batchItems
     const item = batch?.[request.itemKey]
     if (!terminal.has(run.status) || batch === undefined || (item?.status !== 'failed' && item?.status !== 'blocked')) {
       throw projectError('CONFLICT', 'Only a failed item in a settled batch can be retried')
     }
+    this.assertScopeFree(run.projectId, scope, run.runId)
+    this.admitting.set(run.runId, { projectId: run.projectId, scope })
     const state = this.state(run)
     const itemPath = this.itemPath(request.stagePath, request.itemKey)
-    await this.write(state, (current) => {
-      if (!terminal.has(current.status)) throw projectError('CONFLICT', 'Batch retry is already running')
-      const stages: Record<string, WorkflowStage> = {}
-      for (const [path, stage] of Object.entries(current.stages)) {
-        if (path === itemPath || path.startsWith(itemPath + '/')) continue
-        const ancestor = request.stagePath.startsWith(path + '/')
-        stages[path] = path === request.stagePath
-          ? { ...stage, status: 'pending', batchItems: { ...batch, [request.itemKey]: { ...item, status: 'pending' } } }
-          : ancestor && stage.status !== 'succeeded' ? { ...stage, status: 'pending' } : stage
-      }
-      return copyCheckpoint(current, { status: 'running', stages })
-    })
-    this.launch(state, this.projects.get(run.projectId))
+    try {
+      await this.write(state, (current) => {
+        if (!terminal.has(current.status)) throw projectError('CONFLICT', 'Batch retry is already running')
+        const stages: Record<string, WorkflowStage> = {}
+        for (const [path, stage] of Object.entries(current.stages)) {
+          if (path === itemPath || path.startsWith(itemPath + '/')) continue
+          const ancestor = request.stagePath.startsWith(path + '/')
+          stages[path] = path === request.stagePath
+            ? { ...stage, status: 'pending', batchItems: { ...batch, [request.itemKey]: { ...item, status: 'pending' } } }
+            : ancestor && stage.status !== 'succeeded' ? { ...stage, status: 'pending' } : stage
+        }
+        return copyCheckpoint(current, { status: 'running', stages })
+      })
+      this.launch(state, this.projects.get(run.projectId))
+    } finally {
+      this.admitting.delete(run.runId)
+    }
     return this.get(run.runId)
   }
 
@@ -408,18 +485,39 @@ export class ModelingWorkflowEngine {
     this.active.clear()
   }
 
-  private assertProjectFree(projectId: Checkpoint['projectId'], exclude?: RunId): void {
-    if (Array.from(this.runs.entries()).some(([id, run]) => id !== exclude && run.projectId === projectId && !terminal.has(run.status))) {
+  private scopeOfRun(run: Checkpoint): WorkflowLockScope {
+    try {
+      const root = this.catalog.getVersion(run.workflowId, run.workflowVersion)
+      return resolveLockScope(root, run.rootArgs, reference => this.reference(run, reference))
+    } catch {
+      return { kind: 'project-exclusive' }
+    }
+  }
+
+  private assertScopeFree(projectId: Checkpoint['projectId'], requested: WorkflowLockScope, exclude?: RunId): void {
+    const fail = (existing: WorkflowLockScope) => {
+      if (requested.kind === 'feature-scoped' && existing.kind === 'feature-scoped') {
+        throw projectError('CONFLICT', 'A workflow is already running for an overlapping feature directory', {
+          featureDir: requested.featureDir, conflictingFeatureDir: existing.featureDir,
+        })
+      }
       throw projectError('CONFLICT', 'A workflow is already running or awaiting approval for this project')
+    }
+    for (const [id, entry] of this.admitting) {
+      if (id !== exclude && entry.projectId === projectId && scopesConflict(requested, entry.scope)) fail(entry.scope)
+    }
+    for (const [id, run] of this.runs.entries()) {
+      if (id === exclude || run.projectId !== projectId || terminal.has(run.status)) continue
+      const existing = this.scopeOfRun(run)
+      if (scopesConflict(requested, existing)) fail(existing)
     }
   }
 
   private state(run: Checkpoint): ActiveRun {
     const existing = this.active.get(run.runId)
     if (existing !== undefined && !existing.controller.signal.aborted) return existing
-    const created = {
+    const created: ActiveRun = {
       id: run.runId, controller: new AbortController(), writes: Promise.resolve(), tokens: new Map(),
-      pool: new ConcurrencyPool(this.config.maxConcurrency, () => this.runtime.hostSlots(run.sessionId)),
     }
     this.active.set(run.runId, created)
     return created
@@ -477,7 +575,7 @@ export class ModelingWorkflowEngine {
       await this.write(state, run => copyCheckpoint(run, { status: 'running' }))
       const run = this.get(state.id)
       const root = this.catalog.getVersion(run.workflowId, run.workflowVersion)
-      const status = await this.graph(state, project, root, root.workflowId, run.rootArgs)
+      const { status } = await this.graph(state, project, root, root.workflowId, run.rootArgs)
       await this.write(state, current => copyCheckpoint(current, { status }))
     } catch (error) {
       if (!(error instanceof Suspension)) {
@@ -512,7 +610,7 @@ export class ModelingWorkflowEngine {
 
   private async graph(
     state: ActiveRun, project: ModelingProjectRecord, definition: WorkflowDefinition, path: string, input: Values,
-  ): Promise<Status> {
+  ): Promise<{ status: Status; outputs: Values }> {
     const { order, bodyIds, nodes } = orderWorkflow(definition, () => { throw projectError('WORKFLOW_CYCLE_DETECTED', 'Workflow graph contains a cycle') })
     const visited = new Map<string, StageResult>()
     const transfers = new Map<string, Values>()
@@ -554,7 +652,15 @@ export class ModelingWorkflowEngine {
         && eligible(edge, this.get(state.id).stages[path + '/' + id]))
       if (!routed) outcomes.push(stage.status)
     }
-    return chooseStatus(outcomes)
+    const outputs: Record<string, Values[string]> = {}
+    for (const [id, stage] of visited) {
+      if (stage.status !== 'succeeded') continue
+      const values = transfers.get(id) ?? {}
+      for (const output of definition.exposedContract.outputs) {
+        if (!executionInputs.has(output) && Object.hasOwn(values, output)) outputs[output] = values[output] ?? null
+      }
+    }
+    return { status: chooseStatus(outcomes), outputs }
   }
 
   private async stage(
@@ -588,10 +694,12 @@ export class ModelingWorkflowEngine {
       case 'skill': return this.skill(state, node, context)
       case 'subworkflow': {
         const child = this.reference(context.run, node.reference)
-        const status = await this.graph(state, context.project, child, context.stagePath + '/' + child.workflowId, { ...context.values })
-        return { status }
+        const { status, outputs } = await this.graph(state, context.project, child, context.stagePath + '/' + child.workflowId, { ...context.values })
+        return { status, details: { bindings: outputs } }
       }
-      case 'foreach': return this.batch(state, node, context, this.body(nodes, node.bodyNodeId))
+      case 'foreach': return this.batch(state, node, context, this.body(nodes, node.bodyNodeId),
+        Array.from(nodes.values()).some(stage => stage.kind === 'merge' && stage.batchNodeId === node.nodeId))
+      case 'merge': return this.merge(node, context, nodes)
       case 'gate': {
         const result = await this.gate(state, node.rule, context)
         return { status: result.passed ? 'succeeded' : 'blocked', details: result.details }
@@ -600,6 +708,23 @@ export class ModelingWorkflowEngine {
       case 'hitl': return this.hitl(state, node, context)
       default: return assertNever(node)
     }
+  }
+
+  private async merge(node: NodeOf<'merge'>, context: WorkflowStageContext, nodes: ReadonlyMap<string, WorkflowNode>): Promise<StageResult> {
+    const batch = nodes.get(node.batchNodeId)
+    const stagePath = context.stagePath.slice(0, context.stagePath.lastIndexOf('/') + 1) + node.batchNodeId
+    const stage = context.run.stages[stagePath]
+    if (batch?.kind !== 'foreach' || stage?.status !== 'succeeded') {
+      throw projectError('INVALID_WORKFLOW', 'Merge requires a completed ForEach stage')
+    }
+    const items = stage.details?.mergeInputs
+    if (!Array.isArray(items) || items.length === 0 || items.length !== Object.keys(stage.batchItems ?? {}).length) {
+      throw projectError('INVALID_WORKFLOW', 'Merge requires the completed ForEach inputs')
+    }
+    const values = items.flatMap(item => item !== null && typeof item === 'object' && !Array.isArray(item) ? [item] : [])
+    if (values.length !== items.length) throw projectError('INVALID_WORKFLOW', 'Stored ForEach merge inputs are invalid')
+    await this.runtime.merge(values, context)
+    return { status: 'succeeded', details: { bindings: { 'requirement_relations.json': 'requirement_relations.json' } } }
   }
 
   private body(nodes: ReadonlyMap<string, WorkflowNode>, id: string): WorkflowNode {
@@ -648,17 +773,20 @@ export class ModelingWorkflowEngine {
       state.tokens.delete(operation)
       result = await this.runtime.graphdb(operation, grant.scope, grant.token, stage)
     } else {
-      result = await state.pool.run(context.signal, () => this.runtime.executeSkill(node, stage,
-        childId => this.dialogue(state, context.stagePath, node.label, 'delegate', 'Host', [], childId)))
+      result = await this.pool.run(context.project.projectId, context.run.sessionId, context.signal,
+        () => this.runtime.executeSkill(node, stage,
+          childId => this.dialogue(state, context.stagePath, node.label, 'delegate', 'Host', [], childId)))
     }
     const locked = node.lockItemization === true ? await this.runtime.lockItemization(stage) : []
     const artifacts = locked.length > 0 ? locked : result.artifactPaths
     await this.dialogue(state, context.stagePath, node.label, 'deliver', result.summary, artifacts, result.childSessionId)
-    if (node.snapshotAfter !== undefined) await this.runtime.snapshot(node.snapshotAfter, stage)
+    const snapshotId = node.snapshotAfter === undefined ? undefined : await this.runtime.snapshot(node.snapshotAfter, stage)
+    const bindings = node.snapshotAfter === 'ttl-generated' && typeof snapshotId === 'string'
+      ? { ...(result.bindings ?? {}), ttlSnapshotId: snapshotId } : result.bindings
     return { status: 'succeeded', details: {
       ...(result.childSessionId === undefined ? {} : { childSessionId: result.childSessionId }),
       ...(result.exitCode === undefined ? {} : { exitCode: result.exitCode }),
-      ...(result.bindings === undefined ? {} : { bindings: result.bindings }),
+      ...(bindings === undefined ? {} : { bindings }),
     } }
   }
 
@@ -698,7 +826,8 @@ export class ModelingWorkflowEngine {
         : ''
       const challenge = 'Repair the upstream output using this gate evidence: ' + JSON.stringify(result.details) + repairHint
       await this.dialogue(state, context.stagePath, body.label, 'challenge', challenge, [], child)
-      const revision = await state.pool.run(context.signal, () => this.runtime.challenge(child, challenge, context))
+      const revision = await this.pool.run(context.project.projectId, context.run.sessionId, context.signal,
+        () => this.runtime.challenge(child, challenge, context))
       if (revision.exitCode === undefined) delete values.exitCode
       else values.exitCode = revision.exitCode
       await this.dialogue(state, context.stagePath, body.label, 'revise', revision.summary, revision.artifactPaths, child)
@@ -711,7 +840,7 @@ export class ModelingWorkflowEngine {
   }
 
   private async batch(
-    state: ActiveRun, node: NodeOf<'foreach'>, context: WorkflowStageContext, body: WorkflowNode,
+    state: ActiveRun, node: NodeOf<'foreach'>, context: WorkflowStageContext, body: WorkflowNode, preserveMergeInputs: boolean,
   ): Promise<StageResult> {
     const items = await this.runtime.batchItems(node.itemsBinding, context)
     const keys = new Set(items.map(item => item.key))
@@ -735,6 +864,7 @@ export class ModelingWorkflowEngine {
     if (status === 'succeeded' && node.mergeRelationDeltas === true) {
       await this.runtime.merge(items.map(item => item.values), context)
     }
+    if (status === 'succeeded' && preserveMergeInputs) return { status, details: { mergeInputs: items.map(item => item.values) } }
     return { status }
   }
 

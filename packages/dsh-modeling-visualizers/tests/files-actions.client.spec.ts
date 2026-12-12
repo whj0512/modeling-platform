@@ -11,6 +11,8 @@ describe('Files action lifecycle', () => {
     const unregister = vi.fn()
     const uninject = vi.fn()
     const untranslate = vi.fn()
+    const unregisterTab = vi.fn()
+    const registerTab = vi.fn(() => unregisterTab)
     const register = vi.fn<(options: { readonly name: string; inject: () => { readonly pluginSignal: AbortSignal } }) => () => void>()
       .mockReturnValue(unregister)
     const inject = vi.fn((_name: string, install: () => () => void) => {
@@ -23,21 +25,24 @@ describe('Files action lifecycle', () => {
     ctx.reflect.provide('slots', { inject, register })
     ctx.reflect.provide('locale', { register: () => untranslate })
     ctx.reflect.provide('connection', { rpc: {} })
+    ctx.reflect.provide('sidebarRightTabs', { register: registerTab })
     const style = 'style[data-plugin="@modeling/dsh-modeling-visualizers"]'
 
     for (let round = 0; round < 2; round++) {
       const plugin = ctx.plugin(apply)
       await plugin.await()
-      expect(inject.mock.lastCall?.[0]).toBe('sidebar.right.tab.files.actions')
-      const options = register.mock.lastCall?.[0]
+      expect(inject).toHaveBeenCalledWith('sidebar.right.tab.files.actions', expect.any(Function))
+      const options = register.mock.calls[round * 3]?.[0]
       expect(options?.name).toBe('sidebar.right.tab.files.actions')
       const signal = options?.inject().pluginSignal
       expect(signal?.aborted).toBe(false)
+      expect(registerTab).toHaveBeenLastCalledWith(expect.objectContaining({ patterns: ['dsh-resource://modeling/workflow-run/**'] }))
       expect(document.querySelectorAll(style)).toHaveLength(1)
       await plugin.dispose()
       expect(signal?.aborted).toBe(true)
-      expect(unregister).toHaveBeenCalledTimes(round + 1)
-      expect(uninject).toHaveBeenCalledTimes(round + 1)
+      expect(unregister).toHaveBeenCalledTimes(3 * (round + 1))
+      expect(uninject).toHaveBeenCalledTimes(3 * (round + 1))
+      expect(unregisterTab).toHaveBeenCalledTimes(round + 1)
       expect(untranslate).toHaveBeenCalledTimes(round + 1)
       expect(document.querySelectorAll(style)).toHaveLength(0)
     }

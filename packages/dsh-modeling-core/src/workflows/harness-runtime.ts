@@ -11,7 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import {
-  assertNever, baselineIdSchema, graphdbConfigSchema, jsonValueSchema, MODELING_ERROR_CODES, relativePathSchema,
+  assertNever, baselineIdSchema, graphdbConfigSchema, jsonValueSchema, MODELING_ERROR_CODES, relativePathSchema, snapshotIdSchema,
 } from '@modeling/dsh-modeling-protocol'
 import type { GraphdbOperation, HitlScope, ProjectId, SkillIoContract, SkillName, WorkflowNode } from '@modeling/dsh-modeling-protocol'
 import { z } from 'zod'
@@ -103,18 +103,25 @@ function featureDirectory(values: Values): string | undefined {
   return directory === '.' ? undefined : relativePathSchema.parse(directory)
 }
 
-function artifactMatches(contract: SkillIoContract | undefined, relative: string): boolean {
-  return (contract?.outputs ?? []).some((path) => {
-    if (path === 'chunk-markdown') return relative.endsWith('.md')
-    if (path === 'abox-ttl' || path === 'relations-ttl') return relative.endsWith('.ttl')
-    if (path === 'relations-json') return relative.endsWith('.json')
-    if (path === 'test-cases') return /(?:test.?case|测试用例)/i.test(relative)
-    if (path.includes('*')) {
-      const [prefix, suffix] = path.split('*')
-      return prefix !== undefined && suffix !== undefined && relative.startsWith(prefix) && relative.endsWith(suffix)
-    }
-    return path === relative
-  })
+function artifactMatches(output: string, relative: string): boolean {
+  if (output === 'chunk-markdown') return relative.endsWith('.md')
+  if (output === 'abox-ttl' || output === 'relations-ttl') return relative.endsWith('.ttl')
+  if (output === 'relations-json') return relative.endsWith('.json')
+  if (output === 'test-cases') return /(?:test.?case|测试用例)/i.test(relative)
+  if (output.includes('*')) {
+    const [prefix, suffix] = output.split('*')
+    return prefix !== undefined && suffix !== undefined && relative.startsWith(prefix) && relative.endsWith(suffix)
+  }
+  return output === relative
+}
+
+function artifactBindings(contract: SkillIoContract | undefined, paths: readonly string[], directory?: string): Values {
+  return Object.fromEntries((contract?.outputs ?? []).flatMap((output) => {
+    const matches = paths.filter(relative => artifactMatches(output,
+      directory === undefined ? relative : relative.slice(directory.length + 1)))
+    const first = matches[0]
+    return first === undefined ? [] : [[output, matches.length === 1 ? first : matches]]
+  }))
 }
 
 function outputText(blocks: SubagentRunEndInfo['lastAssistantMessage']): string {
@@ -125,6 +132,7 @@ function outputText(blocks: SubagentRunEndInfo['lastAssistantMessage']): string 
 export class HarnessWorkflowRuntime implements WorkflowRuntime {
   private readonly retained = new Map<SessionId, Promise<AgentHandle>>()
   private readonly children = new Map<SessionId, boolean>()
+  private readonly childOwners = new Map<SessionId, SessionId>()
   private readonly exitCodes = new Map<SessionId, number>()
   private readonly nativeActive = new Map<SessionId, SessionId | undefined>()
   private readonly continuations = new Map<SessionId, (result: SubagentRunEndInfo) => void>()
@@ -207,8 +215,14 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
   hostSlots(sessionId: string): number {
     const limit = this.hostLimit()
     const reserve = limit > 1 ? 1 : 0
-    const active = [...this.nativeActive.values()].filter(parent => parent === undefined || parent === sessionId).length
-    return Math.max(0, limit - reserve - active)
+    const active = new Set<SessionId>()
+    for (const [id, parent] of this.nativeActive) {
+      if (parent === undefined || parent === sessionId) active.add(id)
+    }
+    for (const [id, parent] of this.childOwners) {
+      if (parent === sessionId) active.add(id)
+    }
+    return Math.max(0, limit - reserve - active.size)
   }
 
   /**
@@ -219,59 +233,60 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
    * @returns observed artifact files and native assistant summary.
    */
   async executeSkill(node: Skill, context: WorkflowStageContext, onChild: (id: string) => Promise<void>): Promise<WorkflowSkillResult> {
-    const metadata = this.lookup(node.skillName)
-    if (metadata?.securityLevel === 'privileged-auth') throw projectError('AUTHORIZATION_REQUIRED', 'Privileged Skills require a Host operation adapter')
-    const definition = await this.ctx.skills.get(node.skillName, { signal: context.signal })
-    if (definition === undefined) throw projectError('NOT_FOUND', 'Native Skill could not be loaded', { skillName: node.skillName })
-    const parent = await this.parent(context)
     const childId = SessionId('modeling-' + randomBytes(16).toString('hex'))
-    const values = this.inputs(context)
-    const directory = featureDirectory(values)
-    const root = context.project.workspaceRoot
-    const queryArtifacts = node.skillName === 'relations-query' ? await this.queryRelations(context) : []
-    const preparedDslMap = node.skillName === 'requirement-dsl-alignment' ? await this.prepareDslMap(context) : undefined
-    const dslMapBuilder = node.skillName === 'requirement-dsl-alignment'
-      ? await this.optionalScript('requirement-analysis-pipeline', 'build_dsl_map.py', context.signal) : undefined
-    const inputPaths = Object.fromEntries(Object.entries(values).flatMap(([key, value]) => {
-      if (!['source', 'mineruMd', 'sourceDoc', 'featureMdPath', 'featureDir', 'ttlPath', 'chunksJson', 'relationsJson'].includes(key)
-        || typeof value !== 'string' || value === '.') return []
-      return [[key, managedPath(root, value)]]
-    }))
-    const itemizationInput = node.skillName === 'requirement-chunk-segment' ? inputPaths.sourceDoc
-      : node.skillName === 'requirement-chunk-extract' ? inputPaths.mineruMd ?? inputPaths.source : undefined
-    const stageHints: string[] = []
-    if (node.skillName === 'requirement-dsl-alignment') {
-      if (preparedDslMap !== undefined) {
-        stageHints.push('The Host deterministically prepared requirement_dsl_map.json at: ' + managedPath(root, preparedDslMap))
-      }
-      if (dslMapBuilder !== undefined) {
-        stageHints.push('If you edit any DSL file, re-run this script before alignment_runner.py to refresh requirement_dsl_map.json: ' + dslMapBuilder)
-      }
-      stageHints.push('Run scripts/alignment_runner.py in formal mode with --source, --requirements, and --dsl-map. Never hand-write alignment_result.json if dsl_checker.py fails.')
-    }
-    if (node.skillName === 'requirement-to-testcase') {
-      stageHints.push('Run scripts/main.py in formal mode with --source, --requirements, --dsl-map, and --alignment-result, and verify testcase/selfcheck_report.json has execution_mode="formal" and failed=[].')
-    }
-    const before = await this.artifacts(context, metadata?.ioContract)
-    const prompt = [
-      'Run the assigned native modeling Skill and use its existing scripts. Work only within the supplied project.',
-      'Original documents, locked entries and .modeling are read-only. Do not contact GraphDB for writes or inference, request permissions, or delegate.',
-      'When checking model quality, keep the original diagnostics and do not alter the validator to pass a gate.',
-      'Workspace: ' + root,
-      'Feature output directory: ' + (directory === undefined ? root : managedPath(root, directory)),
-      'Resource base: ' + JSON.stringify(definition.resourceBase ?? null),
-      'Input values: ' + JSON.stringify(values),
-      'Resolved input paths: ' + JSON.stringify(inputPaths),
-      ...(itemizationInput === undefined ? [] : ['Use this file as the primary input for this stage: ' + itemizationInput]),
-      'Declared outputs: ' + JSON.stringify(metadata?.ioContract.outputs ?? []),
-      ...stageHints,
-      ...(queryArtifacts.length === 0 ? [] : [
-        'The Host already ran the native read-only query. Review and summarize these reports: ' + queryArtifacts.join(', '),
-      ]),
-      '<skill_content>\n' + definition.content + '\n</skill_content>',
-    ].join('\n')
-    this.children.set(childId, metadata?.securityLevel === 'read-only')
+    this.childOwners.set(childId, SessionId(context.run.sessionId))
     try {
+      const metadata = this.lookup(node.skillName)
+      if (metadata?.securityLevel === 'privileged-auth') throw projectError('AUTHORIZATION_REQUIRED', 'Privileged Skills require a Host operation adapter')
+      const definition = await this.ctx.skills.get(node.skillName, { signal: context.signal })
+      if (definition === undefined) throw projectError('NOT_FOUND', 'Native Skill could not be loaded', { skillName: node.skillName })
+      const parent = await this.parent(context)
+      const values = this.inputs(context)
+      const directory = featureDirectory(values)
+      const root = context.project.workspaceRoot
+      const queryArtifacts = node.skillName === 'relations-query' ? await this.queryRelations(context) : []
+      const preparedDslMap = node.skillName === 'requirement-dsl-alignment' ? await this.prepareDslMap(context) : undefined
+      const dslMapBuilder = node.skillName === 'requirement-dsl-alignment'
+        ? await this.optionalScript('requirement-analysis-pipeline', 'build_dsl_map.py', context.signal) : undefined
+      const inputPaths = Object.fromEntries(Object.entries(values).flatMap(([key, value]) => {
+        if (!['source', 'mineruMd', 'sourceDoc', 'featureMdPath', 'featureDir', 'ttlPath', 'chunksJson', 'relationsJson'].includes(key)
+          || typeof value !== 'string' || value === '.') return []
+        return [[key, managedPath(root, value)]]
+      }))
+      const itemizationInput = node.skillName === 'requirement-chunk-segment' ? inputPaths.sourceDoc
+        : node.skillName === 'requirement-chunk-extract' ? inputPaths.mineruMd ?? inputPaths.source : undefined
+      const stageHints: string[] = []
+      if (node.skillName === 'requirement-dsl-alignment') {
+        if (preparedDslMap !== undefined) {
+          stageHints.push('The Host deterministically prepared requirement_dsl_map.json at: ' + managedPath(root, preparedDslMap))
+        }
+        if (dslMapBuilder !== undefined) {
+          stageHints.push('If you edit any DSL file, re-run this script before alignment_runner.py to refresh requirement_dsl_map.json: ' + dslMapBuilder)
+        }
+        stageHints.push('Run scripts/alignment_runner.py in formal mode with --source, --requirements, and --dsl-map. Never hand-write alignment_result.json if dsl_checker.py fails.')
+      }
+      if (node.skillName === 'requirement-to-testcase') {
+        stageHints.push('Run scripts/main.py in formal mode with --source, --requirements, --dsl-map, and --alignment-result, and verify testcase/selfcheck_report.json has execution_mode="formal" and failed=[].')
+      }
+      const before = await this.artifacts(context, metadata?.ioContract)
+      const prompt = [
+        'Run the assigned native modeling Skill and use its existing scripts. Work only within the supplied project.',
+        'Original documents, locked entries and .modeling are read-only. Do not contact GraphDB for writes or inference, request permissions, or delegate.',
+        'When checking model quality, keep the original diagnostics and do not alter the validator to pass a gate.',
+        'Workspace: ' + root,
+        'Feature output directory: ' + (directory === undefined ? root : managedPath(root, directory)),
+        'Resource base: ' + JSON.stringify(definition.resourceBase ?? null),
+        'Input values: ' + JSON.stringify(values),
+        'Resolved input paths: ' + JSON.stringify(inputPaths),
+        ...(itemizationInput === undefined ? [] : ['Use this file as the primary input for this stage: ' + itemizationInput]),
+        'Declared outputs: ' + JSON.stringify(metadata?.ioContract.outputs ?? []),
+        ...stageHints,
+        ...(queryArtifacts.length === 0 ? [] : [
+          'The Host already ran the native read-only query. Review and summarize these reports: ' + queryArtifacts.join(', '),
+        ]),
+        '<skill_content>\n' + definition.content + '\n</skill_content>',
+      ].join('\n')
+      this.children.set(childId, metadata?.securityLevel === 'read-only')
       const activation = await this.ctx.subagents.startActivation({
         provider: 'spawn', label: node.label, delivery: 'caller', childId, signal: context.signal,
         request: { parent, cwd: root, prompt: [{ type: 'text', text: prompt }], maxDepth: 1 },
@@ -295,9 +310,10 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
         const ttls = paths.filter(path => path.endsWith('.ttl'))
         const ttlPath = ttls.length === 1 ? ttls[0] : undefined
         const exitCode = this.exitCodes.get(childId)
+        const bindings = { ...artifactBindings(metadata?.ioContract, paths, directory), ...(ttlPath === undefined ? {} : { ttlPath }) }
         return {
           summary: outputText(result.output), childSessionId: activation.childId, artifactPaths: paths,
-          ...(ttlPath === undefined ? {} : { bindings: { ttlPath } }),
+          ...(Object.keys(bindings).length === 0 ? {} : { bindings }),
           ...(exitCode === undefined ? {} : { exitCode }),
         }
       } finally {
@@ -306,6 +322,7 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       }
     } finally {
       this.children.delete(childId)
+      this.childOwners.delete(childId)
       this.exitCodes.delete(childId)
     }
   }
@@ -318,29 +335,34 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
    * @returns the settled repair turn.
    */
   async challenge(childSessionId: string, message: string, context: WorkflowStageContext): Promise<WorkflowSkillResult> {
-    const parent = await this.parent(context)
     const id = SessionId(childSessionId)
-    const children = await this.ctx.subagents.listChildren(parent.id, context.signal)
-    if (children.every(child => child.id !== id)) throw projectError('INVALID_WORKFLOW', 'Repair target is outside the Root Session')
-    this.children.set(id, false)
-    const { promise, resolve } = Promise.withResolvers<SubagentRunEndInfo>()
-    this.continuations.set(id, resolve)
-    const abort = () => { this.ctx.subagents.interrupt(id, { kind: 'ancestor', agent: parent }) }
-    context.signal.addEventListener('abort', abort, { once: true })
+    this.childOwners.set(id, SessionId(context.run.sessionId))
     try {
-      await this.ctx.subagents.sendMessage(parent, id, [{ type: 'text', text: message }], { signal: context.signal })
-      const result = await promise
-      context.signal.throwIfAborted()
-      if (result.stopReason !== 'completed') throw projectError('WORKFLOW_BLOCKED', 'The repair child ended with ' + result.stopReason)
-      const exitCode = this.exitCodes.get(id)
-      return {
-        summary: outputText(result.lastAssistantMessage), childSessionId, artifactPaths: [],
-        ...(exitCode === undefined ? {} : { exitCode }),
+      const parent = await this.parent(context)
+      const children = await this.ctx.subagents.listChildren(parent.id, context.signal)
+      if (children.every(child => child.id !== id)) throw projectError('INVALID_WORKFLOW', 'Repair target is outside the Root Session')
+      this.children.set(id, false)
+      const { promise, resolve } = Promise.withResolvers<SubagentRunEndInfo>()
+      this.continuations.set(id, resolve)
+      const abort = () => { this.ctx.subagents.interrupt(id, { kind: 'ancestor', agent: parent }) }
+      context.signal.addEventListener('abort', abort, { once: true })
+      try {
+        await this.ctx.subagents.sendMessage(parent, id, [{ type: 'text', text: message }], { signal: context.signal })
+        const result = await promise
+        context.signal.throwIfAborted()
+        if (result.stopReason !== 'completed') throw projectError('WORKFLOW_BLOCKED', 'The repair child ended with ' + result.stopReason)
+        const exitCode = this.exitCodes.get(id)
+        return {
+          summary: outputText(result.lastAssistantMessage), childSessionId, artifactPaths: [],
+          ...(exitCode === undefined ? {} : { exitCode }),
+        }
+      } finally {
+        context.signal.removeEventListener('abort', abort)
+        this.continuations.delete(id)
       }
     } finally {
-      context.signal.removeEventListener('abort', abort)
-      this.continuations.delete(id)
       this.children.delete(id)
+      this.childOwners.delete(id)
       this.exitCodes.delete(id)
     }
   }
@@ -491,14 +513,16 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
    * Captures a workflow-provenanced project or feature snapshot.
    * @param trigger - checkpoint reason.
    * @param context - owning stage and feature.
+   * @returns the committed snapshot identifier.
    */
-  async snapshot(trigger: Parameters<WorkflowRuntime['snapshot']>[0], context: WorkflowStageContext): Promise<void> {
+  async snapshot(trigger: Parameters<WorkflowRuntime['snapshot']>[0], context: WorkflowStageContext): Promise<string> {
     const run = context.run
     const featureDir = featureDirectory(this.inputs(context))
-    await this.versions.createSnapshot(run.projectId, trigger, featureDir === undefined
+    const committed = await this.versions.createSnapshot(run.projectId, trigger, featureDir === undefined
       ? { kind: 'project' } : { kind: 'feature', featureDir }, context.signal, {
       runId: run.runId, workflowId: run.workflowId, workflowVersion: run.workflowVersion, sessionId: run.sessionId,
     })
+    return committed.snapshotId
   }
 
   /**
@@ -550,13 +574,14 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     const root = context.project.workspaceRoot
     const project = this.projects.get(context.run.projectId)
     const relative = relativePathSchema.safeParse(context.values.ttlPath).data
-    if (relative === undefined || !relative.endsWith('.ttl') || project.latestSnapshotId === undefined) {
+    const boundSnapshot = snapshotIdSchema.safeParse(context.values.ttlSnapshotId).data ?? project.latestSnapshotId
+    if (relative === undefined || !relative.endsWith('.ttl') || boundSnapshot === undefined) {
       throw projectError('INVALID_WORKFLOW', 'A current snapshot and an unambiguous ABox TTL are required')
     }
     const bytes = await readFile(managedPath(root, relative), { signal: context.signal })
     const ttlSha256 = createHash('sha256').update(bytes).digest('hex')
     const snapshots = await this.versions.listSnapshots(project.projectId, undefined, context.signal)
-    const snapshot = snapshots.find(value => value.snapshotId === project.latestSnapshotId)
+    const snapshot = snapshots.find(value => value.snapshotId === boundSnapshot)
     if (snapshot?.trigger !== 'ttl-generated' || snapshot.files[relative]?.sha256 !== ttlSha256) {
       throw projectError('INVALID_WORKFLOW', 'ABox differs from its generated snapshot')
     }
@@ -695,7 +720,7 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     const files = new Map<string, string>()
     for await (const path of activeFiles(root, directory ?? '', context.signal)) {
       const relative = directory === undefined ? path : path.slice(directory.length + 1)
-      if (!artifactMatches(contract, relative)) continue
+      if (!(contract?.outputs ?? []).some(output => artifactMatches(output, relative))) continue
       const status = await fileStatus(managedPath(root, path))
       if (status !== undefined) files.set(path, [status.mtimeMs, status.size, status.ino].join(':'))
     }

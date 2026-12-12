@@ -6,6 +6,8 @@
 .modeling-scenario,
 .modeling-workflow-card,
 .modeling-workflow-preparing,
+.modeling-studio,
+.modeling-studio-modal,
 .modeling-skill-center,
 .modeling-skill-dialog {
   /* Surface elevation layers */
@@ -92,6 +94,8 @@ body[data-ds-dark-theme] .modeling-surface,
 body[data-ds-dark-theme] .modeling-scenario,
 body[data-ds-dark-theme] .modeling-workflow-card,
 body[data-ds-dark-theme] .modeling-workflow-preparing,
+body[data-ds-dark-theme] .modeling-studio,
+body[data-ds-dark-theme] .modeling-studio-modal,
 body[data-ds-dark-theme] .modeling-skill-center,
 body[data-ds-dark-theme] .modeling-skill-dialog {
   --modeling-ink-on-accent: #0f1115;
