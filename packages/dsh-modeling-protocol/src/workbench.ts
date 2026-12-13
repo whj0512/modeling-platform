@@ -53,7 +53,7 @@ export const workbenchFeatureSchema = z.object({
 /** One function directory projected into the workbench. */
 export type WorkbenchFeature = z.infer<typeof workbenchFeatureSchema>
 
-/** Current relationship graph availability and local feature index. */
+/** GraphDB sync status and feature jump targets for the workbench relationship view. */
 export const projectGraphSnapshotSchema = z.object({
   projectId: projectIdSchema, syncStatus: graphdbSyncStatusSchema, graphdbConfig: graphdbConfigSchema,
   features: z.array(workbenchFeatureSchema.unwrap().pick({ featureDir: true, name: true, source: true }).readonly()).readonly(),

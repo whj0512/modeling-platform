@@ -6,10 +6,13 @@ import { baselineUploadQuerySchema } from '@modeling/dsh-modeling-protocol'
 
 import { VersionHistoryPopover } from './VersionHistoryPopover.tsx'
 
-type FilesActionsEntryProps = PropsRuntime<'sidebar.right.tab.files.actions'> & PropsLocale<'modelingFiles'> & {
-  readonly transport: ModelingClientTransport
-  readonly pluginSignal: AbortSignal
-}
+type FilesActionsEntryProps =
+  & Pick<PropsRuntime<'sidebar.right.tab.files.actions'>, 'absolutePath' | 'sessionId'>
+  & PropsLocale<'modelingFiles'>
+  & {
+    readonly transport: ModelingClientTransport
+    readonly pluginSignal: AbortSignal
+  }
 
 /**
  * Opens the version history or raw baseline source upload for the file-tree workspace.

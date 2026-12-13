@@ -325,7 +325,9 @@ export class GraphdbG6Service {
     const last = status.syncRecord
     const staleDestination = last !== undefined
       && (!sameGraphdbRepoUrl(last.repoUrl, graphdbConfig.repoUrl) || last.repoId !== graphdbConfig.repoId)
-    const syncStatus = staleDestination ? { status: 'stale' as const, syncRecord: last } : status
+    const syncStatus = staleDestination && !status.driftReasons?.includes('destination')
+      ? { ...status, status: 'stale' as const, driftReasons: [...status.driftReasons ?? [], 'destination' as const] }
+      : status
     return { syncStatus, graphdbConfig }
   }
 

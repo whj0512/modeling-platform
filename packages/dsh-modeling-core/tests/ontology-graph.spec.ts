@@ -121,6 +121,7 @@ describe('Phase 6A GraphDB projection', () => {
         .rejects.toMatchObject({ code: MODELING_ERROR_CODES.GRAPHDB_UNAVAILABLE, details: { repoId: 'projection' } })
       expect(http.mock.calls[0]?.[0]).toEqual(new URL('http://localhost:7200/repositories/projection'))
       expect((await service.status(projectId, signal)).syncStatus.status).toBe('stale')
+      expect((await service.status(projectId, signal)).syncStatus.driftReasons).toEqual(['local-model', 'destination'])
     } finally {
       await cleanup()
     }

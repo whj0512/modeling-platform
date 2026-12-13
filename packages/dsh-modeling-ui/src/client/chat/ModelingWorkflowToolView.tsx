@@ -105,7 +105,7 @@ export function ModelingWorkflowToolView(props: ModelingWorkflowToolViewProps) {
   const [collaboration, setCollaboration] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [error, setError] = useState<string>()
-  const run = live.value ?? loaded
+  const run = live.value && 'runId' in live.value ? live.value : loaded
   const status = run?.status ?? frozen?.outcome
   const stageEntries = run === undefined ? frozen?.stageSummary ?? [] : Object.entries(run.stages).map(
     ([stagePath, stage]) => ({ stagePath, status: stage.status }),

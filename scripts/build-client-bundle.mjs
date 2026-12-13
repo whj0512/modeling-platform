@@ -8,11 +8,24 @@ const manifest = JSON.parse(await readFile(resolve(packageRoot, 'package.json'),
 const client = manifest.dsh?.client
 if (!client || !Array.isArray(client.inject)) throw new Error('Missing dsh.client.inject')
 
+// The offline loader serves only client.js. Embed the complete force simulation, including d3.
+const define = { 'process.env.NODE_ENV': '"production"' }
+if (manifest.name === '@modeling/dsh-modeling-visualizers') {
+  const worker = await build({
+    absWorkingDir: packageRoot,
+    entryPoints: ['src/client/graph-g6/layout-worker.ts'],
+    bundle: true, platform: 'browser', format: 'iife', target: 'es2024', minify: true, write: false,
+  })
+  define.__MODELING_GRAPH_WORKER__ = JSON.stringify(worker.outputFiles[0].text)
+}
+
 const output = await build({
   absWorkingDir: packageRoot,
   entryPoints: ['src/client/index.ts'],
   outfile: 'lib/client.js',
   bundle: true,
+  minifySyntax: manifest.name === '@modeling/dsh-modeling-visualizers',
+  minifyWhitespace: manifest.name === '@modeling/dsh-modeling-visualizers',
   platform: 'browser',
   format: 'cjs',
   jsx: 'automatic',
@@ -21,7 +34,7 @@ const output = await build({
     'react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', '@deepseek-ai/cordis',
     '@deepseek-ai/dsh-client-ui-primitives', ...client.inject,
   ],
-  define: { 'process.env.NODE_ENV': '"production"' },
+  define,
   write: false,
   plugins: [{
     name: 'inline-plugin-css',

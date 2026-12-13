@@ -1,4 +1,4 @@
-/** Registers one Session-scoped file-tree action group and its removable client assets. */
+/** Registers workspace file actions, DSL previews and history, and workflow topology tabs. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 // Adds client locale and native slot registry services to Cordis.
@@ -20,9 +20,12 @@ import { registerNodes } from './dsl/flow/react-node-registry.ts'
 import editorCss from './dsl/dsl-editor.css?inline'
 import nodeCss from './dsl/flow/nodes/dsl-nodes.css?inline'
 import { FilesActionsEntry } from './extensions/FilesActionsEntry.tsx'
+import graphCss from './graph-g6/graph-g6.css?inline'
 import { en, zh } from './locales.ts'
 import css from './style.css?inline'
 import { WorkflowRunTopoTab, WorkflowRunTopoTitle } from './tabs/WorkflowRunTopoTab.tsx'
+
+export { GraphdbRelationshipPanel, WorkbenchGraph } from './graph-g6/index.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -46,7 +49,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = '@modeling/dsh-modeling-visualizers'
-    style.textContent = css + '\n' + editorCss
+    style.textContent = css + '\n' + editorCss + '\n' + graphCss
     document.head.append(style)
     return () => { style.remove() }
   }, 'modeling-visualizers: styles')

@@ -5,6 +5,8 @@ allowBuilds:
 linkWorkspacePackages: true
 overrides:
   zod: 4.4.3
+  # Share one renderer runtime across G6 and g-canvas.
+  '@antv/g-lite': 2.7.3
 # These dependencies appear in the release's public declarations.
 packageExtensions:
   '@deepseek-ai/dsh-client-connection@0.2.1-rc.3':

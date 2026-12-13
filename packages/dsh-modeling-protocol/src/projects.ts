@@ -121,6 +121,7 @@ export type SnapshotDiffResult = z.infer<typeof snapshotDiffResultSchema>
 export const graphdbSyncStatusSchema = z.strictObject({
   status: z.enum(['synced', 'stale', 'never-synced']),
   syncRecord: graphdbSyncRecordSchema.optional(),
+  driftReasons: z.array(z.enum(['local-model', 'destination'])).readonly().optional(),
 }).readonly()
 /** Current synchronization state. */
 export type GraphdbSyncStatus = z.infer<typeof graphdbSyncStatusSchema>

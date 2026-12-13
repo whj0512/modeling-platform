@@ -163,9 +163,12 @@ export class ModelingProjectService {
     const syncRecord = project.graphdbSyncRecord
     if (syncRecord === undefined) return { status: 'never-synced' }
     const destination = project.graphdbConfig ?? syncRecord
-    const current = syncRecord.snapshotId === project.latestSnapshotId && syncRecord.ttlSha256 === ttlSha256
-      && sameGraphdbRepoUrl(syncRecord.repoUrl, destination.repoUrl) && syncRecord.repoId === destination.repoId
-    return { status: current ? 'synced' : 'stale', syncRecord }
+    const driftReasons: NonNullable<GraphdbSyncStatus['driftReasons']>[number][] = []
+    if (syncRecord.snapshotId !== project.latestSnapshotId || syncRecord.ttlSha256 !== ttlSha256) driftReasons.push('local-model')
+    if (!sameGraphdbRepoUrl(syncRecord.repoUrl, destination.repoUrl) || syncRecord.repoId !== destination.repoId) {
+      driftReasons.push('destination')
+    }
+    return driftReasons.length === 0 ? { status: 'synced', syncRecord } : { status: 'stale', syncRecord, driftReasons }
   }
 
   /**

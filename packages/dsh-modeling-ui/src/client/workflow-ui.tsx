@@ -5,8 +5,8 @@ import type {} from '@deepseek-ai/dsh-client-resources/client'
 // Adds the right Sidebar controller to Cordis.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
-import { MODELING_ERROR_CODES, parseModelingResourceUri, workflowRunCheckpointSchema } from '@modeling/dsh-modeling-protocol'
-import type { Result, WorkflowRunCheckpoint } from '@modeling/dsh-modeling-protocol'
+import { MODELING_ERROR_CODES, parseModelingResourceUri } from '@modeling/dsh-modeling-protocol'
+import type { ModelingResourcePayload, Result } from '@modeling/dsh-modeling-protocol'
 import { useEffect } from 'react'
 
 import { ModelingWorkflowToolView } from './chat/ModelingWorkflowToolView.tsx'
@@ -16,8 +16,8 @@ import type { ModelingClientTransport } from './transport/client.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface ResourceProtocolMap {
-    /** Live modeling workflow checkpoint. */
-    modeling: WorkflowRunCheckpoint
+    /** Shared workflow and workspace snapshots. */
+    modeling: ModelingResourcePayload
   }
 }
 
@@ -27,19 +27,19 @@ function resourceFailure(message: string) {
   } as const) } as const
 }
 
-async function* workflowResource(transport: ModelingClientTransport, address: string, signal: AbortSignal) {
+async function* modelingResource(transport: ModelingClientTransport, address: string, signal: AbortSignal) {
   const resource = parseModelingResourceUri(address)
-  if (resource?.kind !== 'workflow-run') {
+  if (resource?.kind !== 'workflow-run' && resource?.kind !== 'graph' && resource?.kind !== 'workbench') {
     yield resourceFailure('Unsupported modeling resource')
     return
   }
-  let frame: Result<WorkflowRunCheckpoint> | undefined
+  let frame: Result<ModelingResourcePayload> | undefined
   let wake = () => {}
   const control = new AbortController()
   const lifetime = AbortSignal.any([signal, control.signal])
   const finish = () => { wake() }
   lifetime.addEventListener('abort', finish, { once: true })
-  const publish = (next: Result<WorkflowRunCheckpoint>) => {
+  const publish = (next: Result<ModelingResourcePayload>) => {
     frame = next
     wake()
   }
@@ -48,12 +48,15 @@ async function* workflowResource(transport: ModelingClientTransport, address: st
       publish(input)
       return
     }
-    const parsed = workflowRunCheckpointSchema.safeParse(input.value)
-    if (parsed.success) publish({ ok: true, value: parsed.data })
+    const { value } = input
+    if (resource.kind === 'workflow-run'
+      ? 'runId' in value && value.runId === resource.runId
+      : 'features' in value && value.projectId === resource.projectId
+        && (resource.kind === 'graph' ? 'syncStatus' in value : 'graphdbSyncStatus' in value)) publish(input)
   }, {
     signal: lifetime, query: new URLSearchParams({ address }),
     onDisconnect() {
-      publish({ ok: false, error: { code: MODELING_ERROR_CODES.INTERNAL, message: 'Workflow stream disconnected', details: {} } })
+      publish({ ok: false, error: { code: MODELING_ERROR_CODES.INTERNAL, message: 'Modeling stream disconnected', details: {} } })
     },
   }).catch(() => { control.abort() })
   try {
@@ -81,7 +84,7 @@ export function registerWorkflowUi(ctx: Context, transport: ModelingClientTransp
   const store = new SessionHitlStore()
   const report = (error: unknown) => { ctx.logger.error(error) }
   ctx.effect(() => ctx.resources.register({
-    protocol: 'modeling', open: (address, { signal }) => workflowResource(transport, address, signal),
+    protocol: 'modeling', open: (address, { signal }) => modelingResource(transport, address, signal),
   }), 'modeling-workflows: resource provider')
   ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
     name: 'tool.call.toolview', key: 'modeling_run_workflow',

@@ -39,6 +39,8 @@
     }
   },
   "dependencies": {
+    "@antv/g-canvas": "2.2.0",
+    "@antv/g6": "^5.1.1",
     "@antv/x6": "^3.1.8",
     "@antv/x6-react-shape": "^3.0.1",
     "@codemirror/autocomplete": "^6.20.4",
@@ -63,6 +65,7 @@
     "@modeling/dsh-modeling-protocol": "workspace:*",
     "@modeling/dsh-modeling-ui": "workspace:*",
     "@noble/hashes": "^2.5.0",
+    "d3-force": "3.0.0",
     "diff": "^8.0.4",
     "zod": "^4.4.3"
   },
@@ -72,6 +75,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.5",
+    "@types/d3-force": "^3.0.10",
     "@types/react": "~18.3.1",
     "@types/react-dom": "~18.3.0",
     "react": "^18.2.0",

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 /** Verifies the native files Slot and its plugin-owned resource lifetime. */
 import { Context } from '@deepseek-ai/cordis'
+import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { buildModelingResourceUri, projectIdSchema } from '@modeling/dsh-modeling-protocol'
+import { cleanup, render, screen } from '@testing-library/react'
+import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@antv/x6', () => ({ Graph: { unregisterNode: vi.fn() } }))
@@ -9,16 +13,35 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ Button: 'button' }))
 
 import { register as registerShape } from '@antv/x6-react-shape'
 import { Graph } from '@antv/x6'
+import { ModelingClientTransport } from '@modeling/dsh-modeling-ui/client/transport'
+import { FilesActionsEntry } from '../src/client/extensions/FilesActionsEntry.tsx'
 import { apply } from '../src/client/index.ts'
+import { en } from '../src/client/locales.ts'
 
-describe('Files action lifecycle', () => {
+describe('INV-10 files and right sidebar', () => {
+  it('shows only version history and baseline import in the file toolbar', () => {
+    const call = vi.fn()
+    const copy = new Map(Object.entries(en))
+    const sessionId = 'session' as Parameters<typeof FilesActionsEntry>[0]['sessionId']
+    render(createElement(FilesActionsEntry, {
+      absolutePath: 'E:/workspace', sessionId, pluginSignal: new AbortController().signal,
+      transport: new ModelingClientTransport({ rpc: { call } }), t: key => copy.get(key) ?? key,
+    }))
+    try {
+      expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual([en.history, en.import])
+      expect(call).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+    }
+  })
+
   it('releases the toolbar slot, renderer, dictionaries, stylesheet and pending requests on unload', async () => {
     const ctx = new Context()
     const unregister = vi.fn()
     const uninject = vi.fn()
     const untranslate = vi.fn()
     const unregisterTab = vi.fn()
-    const registerTab = vi.fn(() => unregisterTab)
+    const registerTab = vi.fn((_definition: SidebarRightTabDefinition) => unregisterTab)
     const register = vi.fn<(options: { readonly name: string; inject: () => { readonly pluginSignal: AbortSignal } }) => () => void>()
       .mockReturnValue(unregister)
     const inject = vi.fn((_name: string, install: () => () => void) => {
@@ -36,6 +59,7 @@ describe('Files action lifecycle', () => {
     const registerPreview = vi.fn(() => removePreview)
     ctx.reflect.provide('documentPreviews', { register: registerPreview })
     const style = 'style[data-plugin="@modeling/dsh-modeling-visualizers"]'
+    const graph = buildModelingResourceUri({ kind: 'graph', projectId: projectIdSchema.parse('project-1') })
 
     for (let round = 0; round < 2; round++) {
       const plugin = ctx.plugin(apply)
@@ -47,6 +71,9 @@ describe('Files action lifecycle', () => {
       expect(signal?.aborted).toBe(false)
       expect(registerTab).toHaveBeenCalledWith(expect.objectContaining({ patterns: ['dsh-resource://modeling/workflow-run/**'] }))
       expect(registerTab).toHaveBeenCalledWith(expect.objectContaining({ patterns: ['dsh-resource://modeling/diff/**'] }))
+      const tabs = registerTab.mock.calls.slice(round * 2).map(([definition]) => definition)
+      expect(tabs.map(({ id }) => id)).toEqual(['@modeling/tab-workflow-run', '@modeling/tab-diff'])
+      expect(tabs.map(({ canOpen }) => canOpen?.(graph))).toEqual([false, false])
       expect(registerShape).toHaveBeenCalledTimes(19 * (round + 1))
       expect(registerShape).toHaveBeenCalledWith(expect.objectContaining({ shape: 'state-node', effect: ['data', 'size'] }))
       expect(registerPreview).toHaveBeenCalledWith(expect.objectContaining({ id: '@modeling/preview-dsl', extensions: ['dsl'] }))

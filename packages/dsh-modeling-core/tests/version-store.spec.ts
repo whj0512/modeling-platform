@@ -153,7 +153,12 @@ describe('REG-08 content-addressed project versions', () => {
         recordSchemaVersion: 1, syncedAt: snapshot.createdAt,
       }, signal)
       expect(await versions.graphdbSyncStatus(projectId, signal)).toMatchObject({ status: 'synced' })
+      const synced = projects.get(projectId)
+      await projects.save({ ...synced, graphdbConfig: { repoUrl: 'http://localhost:7200', repoId: '新目标' } })
+      expect(await versions.graphdbSyncStatus(projectId, signal)).toMatchObject({ status: 'stale', driftReasons: ['destination'] })
+      await projects.save(synced)
       await write(ttl, 'edited graph')
+      expect((await versions.graphdbSyncStatus(projectId, signal)).driftReasons).toEqual(['local-model'])
       expect(await versions.graphdbSyncStatus(projectId, signal)).toMatchObject({ status: 'stale' })
       await write(ttl, 'initial graph')
       await versions.createSnapshot(projectId, 'manual', scope, signal)

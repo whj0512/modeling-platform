@@ -56,6 +56,9 @@ function verifySource(path: string, content: string, role: string): void {
       verifyImport(role, node.moduleSpecifier.text, report)
     }
     if (ts.isStringLiteral(node) && forbiddenSlots.has(node.text)) report('Unavailable Harness slot ' + node.text)
+    if (ts.isStringLiteralLike(node) && node.text === '@modeling/tab-graph') {
+      report('INV-10: GraphDB relationship graphs belong in the modeling workbench')
+    }
     if (ts.isNewExpression(node) && node.expression.getText() === 'Function') report('Dynamic Function construction')
     if (ts.isCallExpression(node)) {
       const member = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : node.expression.getText()

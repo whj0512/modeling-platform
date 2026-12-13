@@ -12,6 +12,7 @@ const prefix = 'dsh-resource://modeling/'
 export const modelingResourceAddressSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workflow-run'), runId: runIdSchema }).readonly(),
   z.strictObject({ kind: z.literal('rtm'), projectId: projectIdSchema, feature: relativePathSchema.optional() }).readonly(),
+  // GraphDB sync status stream for the relationship view in the modeling workbench.
   z.strictObject({ kind: z.literal('graph'), projectId: projectIdSchema }).readonly(),
   z.strictObject({ kind: z.literal('workbench'), projectId: projectIdSchema }).readonly(),
   z.strictObject({ ...artifactDiffSelectionSchema.unwrap().shape, kind: z.literal('diff') }).readonly(),

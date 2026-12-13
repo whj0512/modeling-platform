@@ -1,0 +1,755 @@
+/* Phase 6C AntV G6 GraphDB Relationship Graph styles — Precision Blueprint Indigo-Slate.
+ * Consumes DeepSeek Harness --dsw-* semantic aliases across light/dark modes while preserving
+ * immutable INV-10 statement provenance colors (#5B8FF9 explicit, #F6903D inferred, #9661BC both). */
+
+.modeling-g6 {
+  /* Surface elevation layers */
+  --modeling-g6-bg-canvas: var(--dsw-alias-bg-base, light-dark(#ffffff, #151517));
+  --modeling-g6-bg-sidebar: var(--dsw-specific-sidebar-fill, light-dark(#f9fafb, #1b1b1c));
+  --modeling-g6-bg-card: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2, light-dark(#ffffff, #232325)));
+  --modeling-g6-bg-elevated: var(--dsw-alias-bg-layer-3, light-dark(#ffffff, #2c2c2e));
+  --modeling-g6-bg-well: var(--dsw-alias-markdown-code-block, light-dark(#f5f6f7, #1b1b1c));
+  --modeling-g6-bg-control: var(--dsw-specific-input-major, light-dark(#ffffff, #2c2c2e));
+  --modeling-g6-bg-hover: var(--dsw-alias-interactive-bg-hover, light-dark(rgba(38, 49, 72, 0.06), rgba(255, 255, 255, 0.08)));
+
+  /* Ink & typography */
+  --modeling-g6-ink-primary: var(--dsw-alias-label-primary, light-dark(#0f1115, #f9fafb));
+  --modeling-g6-ink-secondary: var(--dsw-alias-label-secondary, light-dark(#61666b, #cfd3d6));
+  --modeling-g6-ink-tertiary: var(--dsw-alias-label-tertiary, light-dark(#81858c, #adb2b8));
+
+  /* Borders & hairlines */
+  --modeling-g6-hairline: var(--dsh-hairline-width, 1px);
+  --modeling-g6-border-subtle: var(--dsw-alias-border-l2, light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.12)));
+  --modeling-g6-border-default: var(--dsw-alias-border-l3, light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.16)));
+  --modeling-g6-border-strong: var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l4, light-dark(rgba(0, 0, 0, 0.16), rgba(255, 255, 255, 0.2))));
+
+  /* Primary blueprint cobalt accent */
+  --modeling-g6-accent: var(--dsw-alias-state-business-primary, light-dark(#4176e6, #7aaaff));
+  --modeling-g6-accent-soft: color-mix(in srgb, var(--modeling-g6-accent) 11%, transparent);
+  --modeling-g6-accent-border: color-mix(in srgb, var(--modeling-g6-accent) 30%, transparent);
+
+  /* Semantic state tones */
+  --modeling-g6-warn: var(--dsw-alias-state-warn-label, light-dark(#c26d18, #f7ad31));
+  --modeling-g6-warn-bg: var(--dsw-alias-state-warn-tertiary, light-dark(#fef5e7, #27241f));
+  --modeling-g6-warn-border: color-mix(in srgb, var(--modeling-g6-warn) 34%, transparent);
+
+  --modeling-g6-danger: var(--dsw-alias-state-error-primary, light-dark(#dc2626, #f25a5a));
+  --modeling-g6-danger-bg: light-dark(rgba(236, 19, 19, 0.08), rgba(242, 90, 90, 0.14));
+  --modeling-g6-danger-border: color-mix(in srgb, var(--modeling-g6-danger) 30%, transparent);
+
+  --modeling-g6-neutral-bg: light-dark(rgba(38, 49, 72, 0.07), rgba(255, 255, 255, 0.09));
+  --modeling-g6-grid-dot: color-mix(in srgb, var(--modeling-g6-ink-primary) 9%, transparent);
+
+  /* Immutable INV-10 statement provenance palette */
+  --modeling-g6-origin-explicit: #5b8ff9;
+  --modeling-g6-origin-inferred: #f6903d;
+  --modeling-g6-origin-both: #9661bc;
+
+  /* Radius, elevation & motion */
+  --modeling-g6-radius-xs: var(--dsw-radius-xs, 4px);
+  --modeling-g6-radius-sm: var(--dsw-radius-sm, 8px);
+  --modeling-g6-radius-md: var(--dsw-radius-md, 12px);
+  --modeling-g6-radius-lg: var(--dsw-radius-lg, 16px);
+  --modeling-g6-elevation-panel: var(--dsw-elevation-panel, 0 0 0 0.5px var(--modeling-g6-border-strong), 0 3px 8px rgba(0, 0, 0, 0.04));
+  --modeling-g6-elevation-prominent: var(--dsw-elevation-prominent, 0 0 0 0.5px var(--modeling-g6-border-strong), 0 8px 28px rgba(0, 0, 0, 0.12));
+  --modeling-g6-shadow-card: 0 1px 2px rgba(15, 17, 21, 0.03);
+  --modeling-g6-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+  --modeling-g6-fast: var(--ds-transition-duration-fast, 0.1s);
+  --modeling-g6-font-sans: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif);
+  --modeling-g6-font-mono: var(--ds-font-family-code, 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas, Menlo, Courier);
+
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: var(--modeling-g6-font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  /* graph-runtime reads .modeling-g6 backgroundColor and color for Canvas label backgrounds and text. */
+  background: var(--modeling-g6-bg-well);
+  color: var(--modeling-g6-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+body[data-ds-dark-theme] .modeling-g6 {
+  --modeling-g6-accent-soft: color-mix(in srgb, var(--modeling-g6-accent) 16%, transparent);
+  --modeling-g6-accent-border: color-mix(in srgb, var(--modeling-g6-accent) 36%, transparent);
+  --modeling-g6-warn: var(--dsw-static-amber-400, #f7ad31);
+  --modeling-g6-danger-bg: var(--dsw-static-red-400-a12, rgba(242, 90, 90, 0.14));
+  --modeling-g6-grid-dot: color-mix(in srgb, var(--modeling-g6-ink-primary) 11%, transparent);
+  --modeling-g6-shadow-card: none;
+}
+
+.modeling-g6,
+.modeling-g6 * {
+  box-sizing: border-box;
+}
+
+.modeling-g6 h3,
+.modeling-g6 p,
+.modeling-g6 dl {
+  margin: 0;
+}
+
+.modeling-g6 h3,
+.modeling-g6 strong {
+  font-weight: 500;
+}
+
+.modeling-g6 code {
+  font-family: var(--modeling-g6-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+:where(.modeling-g6) :where(button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+:where(.modeling-g6) :where(input, select):focus-visible {
+  outline: 2px solid var(--modeling-g6-accent);
+  outline-offset: 1px;
+}
+
+/* ---------- REG-07 Drift Warning Banner ---------- */
+
+.modeling-g6-warning {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 16px;
+  border-bottom: var(--modeling-g6-hairline) solid var(--modeling-g6-warn-border);
+  border-inline-start: 3px solid var(--modeling-g6-warn);
+  background: var(--modeling-g6-warn-bg);
+  color: var(--modeling-g6-warn);
+}
+
+.modeling-g6-warning-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.modeling-g6-warning-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.modeling-g6-warning-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modeling-g6-warning-body strong {
+  display: block;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--modeling-g6-warn);
+}
+
+.modeling-g6-warning-meta {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--modeling-g6-ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Two-Tier Exploration Toolbar ---------- */
+
+.modeling-g6-tools {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-sidebar);
+}
+
+.modeling-g6-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--modeling-g6-ink-secondary);
+}
+
+.modeling-g6-repo-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-accent-border);
+  background: var(--modeling-g6-accent-soft);
+  color: var(--modeling-g6-accent);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.modeling-g6-repo-badge svg {
+  flex-shrink: 0;
+}
+
+.modeling-g6-repo-url {
+  padding: 2px 7px;
+  border-radius: var(--modeling-g6-radius-xs);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-well);
+  color: var(--modeling-g6-ink-secondary);
+}
+
+.modeling-g6-sync-time {
+  margin-inline-start: auto;
+  font-size: 11px;
+  color: var(--modeling-g6-ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.modeling-g6-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.modeling-g6-tools form {
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 0;
+  gap: 6px;
+}
+
+.modeling-g6-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.modeling-g6-search-icon {
+  position: absolute;
+  inset-inline-start: 9px;
+  color: var(--modeling-g6-ink-tertiary);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.modeling-g6-tools input,
+.modeling-g6-tools select {
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-default);
+  border-radius: var(--modeling-g6-radius-sm);
+  background: var(--modeling-g6-bg-control);
+  color: var(--modeling-g6-ink-primary);
+  font: inherit;
+  font-size: 12px;
+  transition:
+    border-color var(--modeling-g6-fast) var(--modeling-g6-ease),
+    background-color var(--modeling-g6-fast) var(--modeling-g6-ease);
+}
+
+.modeling-g6-tools input {
+  width: 100%;
+  padding-inline-start: 29px;
+}
+
+.modeling-g6-tools input::placeholder {
+  color: var(--modeling-g6-ink-tertiary);
+}
+
+.modeling-g6-tools input:focus,
+.modeling-g6-tools select:focus {
+  border-color: var(--modeling-g6-accent);
+}
+
+.modeling-g6-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--modeling-g6-ink-secondary);
+  white-space: nowrap;
+}
+
+.modeling-g6-tool-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- Blueprint Canvas Surface ---------- */
+
+.modeling-g6-body {
+  flex: 1 1 240px;
+  min-height: 220px;
+  position: relative;
+  overflow: hidden;
+  background-color: var(--modeling-g6-bg-well);
+  background-image: radial-gradient(circle, var(--modeling-g6-grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.modeling-g6-canvas {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.modeling-g6-ring {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  corner-shape: round;
+  border: 2.5px solid var(--modeling-g6-accent);
+  border-right-color: transparent;
+  box-shadow: 0 0 0 3px var(--modeling-g6-accent-soft);
+  animation: modeling-g6-spin 0.8s linear infinite;
+}
+
+@keyframes modeling-g6-spin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.modeling-g6-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--modeling-g6-accent);
+  flex-shrink: 0;
+  animation: modeling-g6-pulse-fade 1.6s var(--modeling-g6-ease) infinite;
+}
+
+@keyframes modeling-g6-pulse-fade {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ---------- Floating Canvas Status Pills ---------- */
+
+.modeling-g6-message {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(520px, calc(100% - 24px));
+  padding: 7px 12px;
+  border-radius: var(--modeling-g6-radius-md);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-default);
+  background: var(--modeling-g6-bg-elevated);
+  box-shadow: var(--modeling-g6-elevation-panel);
+  color: var(--modeling-g6-ink-primary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.modeling-g6-message[data-tone='alert'] {
+  border-color: var(--modeling-g6-danger-border);
+  background: var(--modeling-g6-bg-elevated);
+  color: var(--modeling-g6-danger);
+}
+
+.modeling-g6-message[data-tone='empty'] {
+  color: var(--modeling-g6-ink-secondary);
+}
+
+/* ---------- Elevated Properties & Provenance Drawer ---------- */
+
+.modeling-g6-drawer {
+  position: absolute;
+  inset: 12px 12px 12px auto;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  border-radius: var(--modeling-g6-radius-lg);
+  background: var(--modeling-g6-bg-elevated);
+  box-shadow: var(--modeling-g6-elevation-prominent);
+  overflow: hidden;
+}
+
+.modeling-g6-drawer-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-card);
+}
+
+.modeling-g6-drawer-title {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.modeling-g6-drawer-title strong {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--modeling-g6-ink-primary);
+}
+
+.modeling-g6-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-neutral-bg);
+  color: var(--modeling-g6-ink-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.modeling-g6-drawer-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+.modeling-g6-props {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.modeling-g6-prop-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.modeling-g6-prop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--modeling-g6-radius-sm);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-sidebar);
+}
+
+.modeling-g6-drawer dt {
+  font-size: 11px;
+  line-height: 15px;
+  letter-spacing: 0.02em;
+  color: var(--modeling-g6-ink-tertiary);
+}
+
+.modeling-g6-drawer dd {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--modeling-g6-ink-primary);
+  white-space: pre-wrap;
+}
+
+.modeling-g6-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: var(--modeling-g6-radius-xs);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-well);
+  color: var(--modeling-g6-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.modeling-g6-type-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.modeling-g6-drawer [data-origin] {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid var(--modeling-g6-origin-explicit);
+  background: color-mix(in srgb, var(--modeling-g6-origin-explicit) 12%, transparent);
+  color: var(--modeling-g6-origin-explicit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.modeling-g6-drawer [data-origin='inferred'] {
+  border: 1px dashed var(--modeling-g6-origin-inferred);
+  background: color-mix(in srgb, var(--modeling-g6-origin-inferred) 14%, transparent);
+  color: var(--modeling-g6-origin-inferred);
+}
+
+.modeling-g6-drawer [data-origin='both'] {
+  border-color: var(--modeling-g6-origin-both);
+  background: color-mix(in srgb, var(--modeling-g6-origin-both) 14%, transparent);
+  color: var(--modeling-g6-origin-both);
+}
+
+.modeling-g6-endpoint-btn {
+  max-width: 100%;
+  text-align: start;
+  color: var(--modeling-g6-accent);
+}
+
+.modeling-g6-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.modeling-g6-drawer .modeling-g6-actions {
+  padding: 10px 14px;
+  border-top: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-sidebar);
+}
+
+.modeling-g6-drawer .modeling-g6-actions:empty {
+  display: none;
+}
+
+/* ---------- Legend & Telemetry Footer ---------- */
+
+.modeling-g6-status {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 16px;
+  border-top: var(--modeling-g6-hairline) solid var(--modeling-g6-border-subtle);
+  background: var(--modeling-g6-bg-sidebar);
+  font-size: 12px;
+  color: var(--modeling-g6-ink-secondary);
+}
+
+.modeling-g6-legend,
+.modeling-g6-telemetry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.modeling-g6-legend {
+  max-height: 76px;
+  overflow: auto;
+}
+
+.modeling-g6-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--modeling-g6-ink-secondary);
+}
+
+.modeling-g6-legend-item i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  corner-shape: round;
+  flex-shrink: 0;
+}
+
+.modeling-g6-legend-item b {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top-width: 2px;
+  flex-shrink: 0;
+}
+
+.modeling-g6-legend-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--modeling-g6-border-default);
+  flex-shrink: 0;
+}
+
+.modeling-g6-counts {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--modeling-g6-ink-secondary);
+}
+
+.modeling-g6-trunc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-warn-border);
+  background: var(--modeling-g6-warn-bg);
+  color: var(--modeling-g6-warn);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.modeling-g6-footer-source {
+  margin-inline-start: auto;
+  font-family: var(--modeling-g6-font-mono);
+  font-size: 11px;
+  color: var(--modeling-g6-ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Empty, Onboarding & Loading States ---------- */
+
+.modeling-g6-empty {
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  overflow: auto;
+  background-color: var(--modeling-g6-bg-well);
+  background-image: radial-gradient(circle, var(--modeling-g6-grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.modeling-g6-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(460px, 100%);
+  padding: 22px 24px;
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-default);
+  border-radius: var(--modeling-g6-radius-lg);
+  background: var(--modeling-g6-bg-card);
+  box-shadow: var(--modeling-g6-elevation-panel);
+}
+
+.modeling-g6-empty-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--modeling-g6-radius-md);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-accent-border);
+  background: var(--modeling-g6-accent-soft);
+  color: var(--modeling-g6-accent);
+}
+
+.modeling-g6-empty-card h3 {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--modeling-g6-ink-primary);
+}
+
+.modeling-g6-empty-card p {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--modeling-g6-ink-secondary);
+}
+
+.modeling-g6-empty-card .modeling-g6-actions {
+  margin-top: 4px;
+}
+
+.modeling-g6-state-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(460px, 100%);
+  padding: 12px 16px;
+  border-radius: var(--modeling-g6-radius-md);
+  border: var(--modeling-g6-hairline) solid var(--modeling-g6-border-default);
+  background: var(--modeling-g6-bg-card);
+  box-shadow: var(--modeling-g6-shadow-card);
+  color: var(--modeling-g6-ink-secondary);
+  font-size: 13px;
+}
+
+.modeling-g6-state-card[data-tone='alert'] {
+  border-color: var(--modeling-g6-danger-border);
+  background: var(--modeling-g6-danger-bg);
+  color: var(--modeling-g6-danger);
+}
+
+/* ---------- Hover, Responsive & Touch ---------- */
+
+@media (hover: hover) {
+  .modeling-g6-tools input:hover:not(:focus),
+  .modeling-g6-tools select:hover:not(:focus) {
+    border-color: var(--modeling-g6-border-strong);
+  }
+}
+
+@media (max-width: 720px) {
+  .modeling-g6-tools,
+  .modeling-g6-status,
+  .modeling-g6-warning {
+    padding-inline: 12px;
+  }
+
+  .modeling-g6-drawer {
+    inset: auto 10px 10px 10px;
+    width: auto;
+    max-height: 55%;
+  }
+
+  .modeling-g6-sync-time,
+  .modeling-g6-footer-source {
+    margin-inline-start: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .modeling-g6-tools input,
+  .modeling-g6-tools select {
+    height: 36px;
+    font-size: 16px;
+  }
+}

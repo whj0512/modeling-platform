@@ -2,14 +2,14 @@
 // Adds the global useResource hook to Harness runtime slot props.
 import type {} from '@deepseek-ai/dsh-client-resources/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { WorkflowDefinition, WorkflowId, WorkflowNode, WorkflowReference, WorkflowRunCheckpoint } from '@modeling/dsh-modeling-protocol'
+import type { ModelingResourcePayload, WorkflowDefinition, WorkflowId, WorkflowNode, WorkflowReference, WorkflowRunCheckpoint } from '@modeling/dsh-modeling-protocol'
 import type { ModelingClientTransport } from '@modeling/dsh-modeling-ui/client/transport'
 import { useEffect, useMemo, useState } from 'react'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface ResourceProtocolMap {
-    /** Live modeling workflow checkpoint. */
-    modeling: WorkflowRunCheckpoint
+    /** Shared workflow and workspace snapshots. */
+    modeling: ModelingResourcePayload
   }
 }
 
@@ -181,7 +181,7 @@ function LiveGraph({ run, transport, signal, t }: {
 export function WorkflowRunTopoTab({ useTabInfo, useResource, transport, t }: WorkflowRunTopoTabProps) {
   const { tab } = useTabInfo()
   const resource = useResource<'modeling'>(tab.contentId)
-  if (resource.value === undefined) return <section className="modeling-run-topo">
+  if (!resource.value || !('runId' in resource.value)) return <section className="modeling-run-topo">
     <header className="modeling-run-topo-head">
       <div className="modeling-run-topo-title">
         <TopoGraphIcon />
@@ -206,5 +206,5 @@ export function WorkflowRunTopoTab({ useTabInfo, useResource, transport, t }: Wo
 export function WorkflowRunTopoTitle({ useTabInfo, useResource, t }: Omit<WorkflowRunTopoTabProps, 'transport'>) {
   const { tab } = useTabInfo()
   const resource = useResource<'modeling'>(tab.contentId)
-  return <>{resource.value?.workflowName ?? t('topoTitle')}</>
+  return <>{resource.value && 'runId' in resource.value ? resource.value.workflowName : t('topoTitle')}</>
 }
