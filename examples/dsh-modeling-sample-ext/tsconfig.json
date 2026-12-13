@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.base.client.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib",
+    "tsBuildInfoFile": "lib/build.tsbuildinfo"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/dsh-modeling-protocol"
+    },
+    {
+      "path": "../../packages/dsh-modeling-visualizers"
+    },
+    {
+      "path": "../../packages/dsh-modeling-core"
+    }
+  ]
+}

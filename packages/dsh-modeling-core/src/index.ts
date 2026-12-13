@@ -49,6 +49,8 @@ import { ModelingHitlAuthorization } from './workflows/hitl-auth.ts'
 import { ModelingWorkflowEngine } from './workflows/workflow-engine.ts'
 import { ModelingWorkflowService } from './workflows/workflow-service.ts'
 
+export type { ModelingWorkflows } from './workflows/workflow-service.ts'
+
 /** Cordis diagnostic name for the Host plugin. */
 export const name = 'modeling-core'
 /** Services required on the Host before activation. */
@@ -112,7 +114,7 @@ export function apply(ctx: Context, config: z.infer<typeof Config>): void {
     ctx.effect(() => ctx.provide('modelingDomainPacks', domainPacks), 'modeling-domain-packs: extension service')
     const guard = new ModelingWorkspaceGuard(projects, ctx.workingDirectory)
     ctx.effect(() => ctx.tools.guard(guard.check), 'modeling-core: original baseline guard')
-    registerProjectRoutes(transport, projects, versions, (projectId) => { assertProjectIdle?.(projectId) })
+    registerProjectRoutes(transport, projects, versions, config, (projectId) => { assertProjectIdle?.(projectId) })
     registerBaselineUpload(transport, versions)
     const templates = new ModelingPromptTemplateService(
       tables.templates.table('templates'), projects, versions, config.defaultGraphdb, () => workflows?.extensionTemplates() ?? [],

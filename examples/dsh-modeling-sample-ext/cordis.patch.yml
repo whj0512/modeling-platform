@@ -1,0 +1,3 @@
+- insert:
+    - id: modeling-sample-ext
+      name: '@modeling/dsh-modeling-sample-ext'

@@ -136,6 +136,7 @@ export class ModelingArtifactAggregator {
     signal.addEventListener('abort', abort, { once: true })
     try {
       watcher = this.fileWatch(root, (type, file) => {
+        if (address.kind === 'workbench' && file && /\.dsl$/i.test(file)) previous = undefined
         if (workspaceChange(type, file)) change()
       })
       watcher.on('error', () => {

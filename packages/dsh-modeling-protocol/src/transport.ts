@@ -6,7 +6,7 @@ import { identifierSchema, jsonObjectSchema, resultSchema } from './common.ts'
 import { domainPackSelectionSchema } from './domain-packs.ts'
 import { dslSaveFileRequestSchema, dslSaveFileResponseSchema, dslToGraphRequestSchema, dslToGraphResponseSchema } from './dsl-graph.ts'
 import { baselineIdSchema, projectIdSchema, runIdSchema, snapshotIdSchema, workflowIdSchema } from './identities.ts'
-import { graphdbConfigSchema, graphdbSyncStatusSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotDiffResultSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
+import { sha256Schema, graphdbConfigSchema, graphdbSyncStatusSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotDiffResultSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
 import {
   g6GraphResponseSchema, graphdbCreateRepositoryRequestSchema, graphdbCreateRepositoryResponseSchema,
   graphdbG6QuerySchema, graphdbListRepositoriesRequestSchema, graphdbListRepositoriesResponseSchema,
@@ -91,6 +91,10 @@ export const MODELING_RPC_ENDPOINTS = {
   }).readonly(), workflowRunCheckpointSchema),
   'modeling.workflows.cancelRun': endpoint(run, workflowRunCheckpointSchema),
   'modeling.projects.resolveByWorkspace': endpoint(workspace, modelingProjectRecordSchema),
+  'modeling.projects.getSettings': endpoint(project, z.strictObject({
+    graphdbConfig: graphdbConfigSchema, maxConcurrency: z.int().positive(),
+  }).readonly()),
+  'modeling.projects.updateConcurrency': endpoint(project.unwrap().extend({ maxConcurrency: z.int().positive() }).readonly(), modelingProjectRecordSchema),
   'modeling.projects.updateGraphdbConfig': endpoint(project.unwrap().extend({ graphdbConfig: graphdbConfigSchema }).readonly(), modelingProjectRecordSchema),
   'modeling.projects.registerReadonlyBaseline': endpoint(project.unwrap().extend({
     baselineId: baselineIdSchema, paths: z.array(relativePathSchema).min(1).readonly(),
@@ -103,11 +107,13 @@ export const MODELING_RPC_ENDPOINTS = {
   'modeling.projects.diffSnapshots': endpoint(diff, snapshotDiffResultSchema),
   'modeling.projects.rollbackSnapshot': endpoint(project.unwrap().extend({ snapshotId: snapshotIdSchema, scope: snapshotScopeSchema, sessionId: z.string().min(1).optional() }).readonly(), projectSnapshotManifestSchema),
   'modeling.projects.getGraphdbSyncStatus': endpoint(project, graphdbSyncStatusSchema),
-  'modeling.projects.listAuditRecords': endpoint(project.unwrap().extend({ limit: z.int().positive().optional() }).readonly(), z.array(auditRecordSchema).readonly()),
+  'modeling.projects.listAuditRecords': endpoint(project.unwrap().extend({ limit: z.int().positive().optional(), offset: z.int().nonnegative().optional() }).readonly(), z.array(auditRecordSchema).readonly()),
   'modeling.artifacts.getRtmSnapshot': endpoint(project.unwrap().extend({ feature: relativePathSchema.optional() }).readonly(), jsonObjectSchema),
   'modeling.artifacts.getWorkbenchSnapshot': endpoint(project, workspaceWorkbenchSnapshotSchema),
   'modeling.artifacts.getProjectGraphSnapshot': endpoint(project, projectGraphSnapshotSchema),
   'modeling.artifacts.getDiffSnapshot': endpoint(artifactDiffSelectionSchema, artifactDiffSnapshotSchema),
+  'modeling.dsl.readFile': endpoint(project.unwrap().extend({ relPath: relativePathSchema }).readonly(),
+    z.strictObject({ text: z.string(), sha256: sha256Schema, readOnly: z.boolean() }).readonly()),
   'modeling.dsl.toGraph': endpoint(dslToGraphRequestSchema, dslToGraphResponseSchema),
   'modeling.dsl.saveFile': endpoint(dslSaveFileRequestSchema, dslSaveFileResponseSchema),
   'modeling.graph.queryGraphdb': endpoint(graphdbG6QuerySchema, g6GraphResponseSchema),

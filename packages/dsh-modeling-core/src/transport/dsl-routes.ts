@@ -60,6 +60,35 @@ function writableDsl(projects: ModelingProjectService, projectId: ModelingRpcReq
 }
 
 /**
+ * Opens an existing project DSL with a hash over the original bytes, including BOM and CRLF.
+ * @param projects - registered workspace owner.
+ * @param request - relative DSL path.
+ * @param signal - cancels queued reads and disk access.
+ * @returns editor text, write protection and optimistic save precondition.
+ */
+export function readDsl(
+  projects: ModelingProjectService, request: ModelingRpcRequest<'modeling.dsl.readFile'>, signal: AbortSignal,
+) {
+  const { projectId, relPath } = request
+  return projects.run(projectId, signal, async (control) => {
+    assertActivePath(relPath)
+    if (!/\.dsl$/i.test(relPath)) throw projectError('INVALID_INPUT', 'Expected a DSL file path', { relPath })
+    const path = managedPath(projects.get(projectId).workspaceRoot, relPath)
+    if (!(await fileStatus(path))?.isFile()) throw projectError('NOT_FOUND', 'DSL file not found', { relPath })
+    const bytes = await readFile(path, { signal: control })
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch (_error) {
+      throw projectError('INVALID_INPUT', 'Expected UTF-8 DSL text', { relPath })
+    }
+    const readOnly = projects.partitionOf(projectId, relPath) === 'readonly-baseline'
+      || projects.protections().some(item => [item.metadata, ...item.readonlyPaths].some(entry => containsPath(entry, path)))
+    return { text, readOnly, sha256: createHash('sha256').update(bytes).digest('hex') }
+  })
+}
+
+/**
  * Atomically replaces a mutable DSL file if the expected content is still current.
  * @param projects - workspace registry and serialized operation owner.
  * @param request - path, exact editor buffer and optional hash.
@@ -95,6 +124,7 @@ export function saveDsl(
  * @param projects - project service.
  */
 export function registerDslRoutes(transport: ModelingHostTransport, projects: ModelingProjectService): void {
+  transport.register('modeling.dsl.readFile', (request, { signal }) => readDsl(projects, request, signal))
   transport.register('modeling.dsl.toGraph', (request, { signal }) => projectDsl(projects, request, signal))
   transport.register('modeling.dsl.saveFile', (request, { signal }) => saveDsl(projects, request, signal))
 }

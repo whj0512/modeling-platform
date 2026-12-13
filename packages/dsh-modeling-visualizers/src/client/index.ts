@@ -13,7 +13,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { parseModelingResourceUri } from '@modeling/dsh-modeling-protocol'
 import { ModelingClientTransport } from '@modeling/dsh-modeling-ui/client/transport'
 
-import { DslDiffTab } from './dsl/DslDiffTab.tsx'
+import { registerWorkbench } from './workbench/index.ts'
+import workbenchCss from './workbench/workbench.css?inline'
+import { SnapshotDiffTab } from './tabs/SnapshotDiffTab.tsx'
+import { DeliverableOpenAction } from './extensions/DeliverableOpenAction.tsx'
+import { registerVisualizers } from './extensions/ExtensionPreview.tsx'
 import { DslPreviewEntry } from './dsl/DslPreviewEntry.tsx'
 import { DslToolbarActions, ToolbarTargets } from './dsl/DslToolbarActions.tsx'
 import { registerNodes } from './dsl/flow/react-node-registry.ts'
@@ -25,6 +29,8 @@ import { en, zh } from './locales.ts'
 import css from './style.css?inline'
 import { WorkflowRunTopoTab, WorkflowRunTopoTitle } from './tabs/WorkflowRunTopoTab.tsx'
 
+export type { ModelingVisualizerProps, ModelingVisualizerSpec } from './registry.ts'
+export { ModelingVisualizerRegistry } from './registry.ts'
 export { GraphdbRelationshipPanel, WorkbenchGraph } from './graph-g6/index.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -35,7 +41,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /** Required client services resolved via the native Cordis runtime. */
-export const inject = ['slots', 'locale', 'connection', 'sidebarRightTabs', 'documentPreviews']
+export const inject = ['slots', 'locale', 'connection', 'sidebarRightTabs', 'documentPreviews', 'layout', 'sessions', 'resources', 'uiWorkspace', 'sidebarRight', 'modelingSessionUi']
 const workflowRunTab = '@modeling/tab-workflow-run'
 
 /**
@@ -49,7 +55,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = '@modeling/dsh-modeling-visualizers'
-    style.textContent = css + '\n' + editorCss + '\n' + graphCss
+    style.textContent = css + '\n' + editorCss + '\n' + graphCss + '\n' + workbenchCss
     document.head.append(style)
     return () => { style.remove() }
   }, 'modeling-visualizers: styles')
@@ -57,7 +63,7 @@ export function apply(ctx: Context): void {
     name: 'sidebar.right.tab.files.actions',
     id: 'modeling.files-quick-views',
     locale: 'modelingFiles',
-    inject: () => ({ transport, pluginSignal: lifetime.signal }),
+    inject: () => ({ transport, pluginSignal: lifetime.signal, openDiff: (uri: string) => { ctx.sidebarRight.openResource(uri) } }),
   }, FilesActionsEntry)), 'modeling-visualizers: workspace file actions')
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: workflowRunTab, kind: workflowRunTab, patterns: ['dsh-resource://modeling/workflow-run/**'],
@@ -83,7 +89,7 @@ export function apply(ctx: Context): void {
     return () => { style.remove() }
   }, 'modeling-visualizers: scoped DSL nodes')
   ctx.effect(() => ctx.documentPreviews.register({
-    id: preview, extensions: ['dsl'], priority: 'extension', loading: 'bytes-complete',
+    id: preview, extensions: ['dsl'], priority: 'extension', loading: 'text-pages',
     title: () => ctx.locale.bind('modelingFiles')('dslText'),
   }), 'modeling-visualizers: DSL metadata')
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
@@ -97,12 +103,21 @@ export function apply(ctx: Context): void {
     id: diff, kind: diff, patterns: ['dsh-resource://modeling/diff/**'],
     canOpen: (address) => {
       const resource = parseModelingResourceUri(address)
-      return resource?.kind === 'diff' && resource.mode === 'text'
+      return resource?.kind === 'diff'
     },
     title: () => ctx.locale.bind('modelingFiles')('dslDiff'),
   }), 'modeling-visualizers: DSL history resource')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-    name: 'sidebar.right.pane.tab', key: diff, locale: 'modelingFiles', inject: () => ({ transport }),
-  }, DslDiffTab)), 'modeling-visualizers: DSL comparison')
+    name: 'sidebar.right.pane.tab', key: diff, locale: 'modelingFiles', inject: () => ({ services: ctx }),
+  }, SnapshotDiffTab)), 'modeling-visualizers: DSL comparison')
+  registerVisualizers(ctx)
+  const launch = registerWorkbench(ctx, transport, lifetime.signal)
+  const injectFile = () => ({ launch, sessions: ctx.sessions })
+  ctx.effect(() => ctx.slots.inject('deliverables.file.actions', () => ctx.slots.register({
+    name: 'deliverables.file.actions', id: 'modeling.deliverable-open-vis', locale: 'modelingFiles', inject: injectFile,
+  }, DeliverableOpenAction)), 'modeling-workbench: delivered DSL')
+  ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
+    name: 'sidebar.right.tab.document.actions', id: 'modeling.document-open-vis', locale: 'modelingFiles', inject: injectFile,
+  }, DeliverableOpenAction)), 'modeling-workbench: document DSL')
   ctx.effect(() => () => { lifetime.abort() }, 'modeling-visualizers: cancel workspace requests')
 }

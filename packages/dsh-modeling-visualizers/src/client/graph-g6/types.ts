@@ -24,5 +24,5 @@ export interface GraphdbRelationshipPanelProps {
   readonly openResource: (address: string) => void
   readonly onJumpToRequirement: (node: G6Node) => void
   readonly onQuoteElement?: (element: Element) => void
-  readonly onTriggerAction?: (element: Element) => void
+  readonly onTriggerAction?: (element: Element, source?: G6Node) => void
 }

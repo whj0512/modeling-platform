@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - examples/*
 allowBuilds:
   esbuild: true
 linkWorkspacePackages: true
@@ -9,6 +10,12 @@ overrides:
   '@antv/g-lite': 2.7.3
 # These dependencies appear in the release's public declarations.
 packageExtensions:
+  '@deepseek-ai/dsh-client-ui-workspace@0.2.1-rc.3':
+    dependencies:
+      '@deepseek-ai/dsh-api-workspace-controller': 0.2.1-rc.3
+  '@deepseek-ai/dsh-client-ui-conversation@0.2.1-rc.3':
+    dependencies:
+      '@deepseek-ai/dsh-api-workspace-controller': 0.2.1-rc.3
   '@deepseek-ai/dsh-client-connection@0.2.1-rc.3':
     dependencies:
       '@deepseek-ai/dsh-typert-protocol': 0.2.1-rc.3

@@ -1,6 +1,8 @@
 /** Cancellable FIFO admission shared across workflow runs for project and Host session limits. */
+import type { ProjectId } from '@modeling/dsh-modeling-protocol'
+
 interface Waiter {
-  readonly projectId: string
+  readonly projectId: ProjectId
   readonly sessionId: string
   readonly signal: AbortSignal
   readonly resolve: (release: () => void) => void
@@ -20,7 +22,7 @@ export class ConcurrencyPool {
    * @param remaining - current additional native child admissions available in a Root Session.
    */
   constructor(
-    private readonly maxConcurrency: number,
+    private readonly maxConcurrency: (projectId: ProjectId) => number,
     private readonly remaining: (sessionId: string) => number,
   ) {}
 
@@ -32,7 +34,7 @@ export class ConcurrencyPool {
    * @param operation - work that releases the slot only after its own cleanup.
    * @returns the operation result.
    */
-  async run<T>(projectId: string, sessionId: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+  async run<T>(projectId: ProjectId, sessionId: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
     signal.throwIfAborted()
     const release = await new Promise<() => void>((resolve, reject) => {
       const abort = () => {
@@ -74,7 +76,7 @@ export class ConcurrencyPool {
       const waiter = this.waiters[index]
       if (waiter === undefined) break
       const currentProject = this.projectActive.get(waiter.projectId) ?? 0
-      if (blockedProjects.has(waiter.projectId) || currentProject >= this.maxConcurrency) {
+      if (blockedProjects.has(waiter.projectId) || currentProject >= this.maxConcurrency(waiter.projectId)) {
         blockedProjects.add(waiter.projectId)
         index++
         continue

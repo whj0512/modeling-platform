@@ -64,6 +64,7 @@ export const modelingProjectRecordSchema = z.strictObject({
   latestSnapshotId: snapshotIdSchema.optional(),
   graphdbConfig: graphdbConfigSchema.optional(),
   graphdbSyncRecord: graphdbSyncRecordSchema.optional(),
+  maxConcurrency: z.int().positive().optional(),
   domainPackId: z.string().min(1).optional(),
 }).readonly()
 /** Persisted project workspace state. */

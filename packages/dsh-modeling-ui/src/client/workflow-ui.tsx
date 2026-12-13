@@ -5,74 +5,13 @@ import type {} from '@deepseek-ai/dsh-client-resources/client'
 // Adds the right Sidebar controller to Cordis.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
-import { MODELING_ERROR_CODES, parseModelingResourceUri } from '@modeling/dsh-modeling-protocol'
-import type { ModelingResourcePayload, Result } from '@modeling/dsh-modeling-protocol'
+import { modelingResource } from './resource-provider.ts'
 import { useEffect } from 'react'
 
 import { ModelingWorkflowToolView } from './chat/ModelingWorkflowToolView.tsx'
 import { HitlComposerPanel } from './hitl/HitlComposerPanel.tsx'
 import { SessionHitlStore } from './store/session-ui.ts'
 import type { ModelingClientTransport } from './transport/client.ts'
-
-declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface ResourceProtocolMap {
-    /** Shared workflow and workspace snapshots. */
-    modeling: ModelingResourcePayload
-  }
-}
-
-function resourceFailure(message: string) {
-  return { ok: false, error: Object.assign(new Error(message), {
-    code: 'gateway/internal', details: {}, isDSHRemoteError: true,
-  } as const) } as const
-}
-
-async function* modelingResource(transport: ModelingClientTransport, address: string, signal: AbortSignal) {
-  const resource = parseModelingResourceUri(address)
-  if (resource?.kind !== 'workflow-run' && resource?.kind !== 'graph' && resource?.kind !== 'workbench') {
-    yield resourceFailure('Unsupported modeling resource')
-    return
-  }
-  let frame: Result<ModelingResourcePayload> | undefined
-  let wake = () => {}
-  const control = new AbortController()
-  const lifetime = AbortSignal.any([signal, control.signal])
-  const finish = () => { wake() }
-  lifetime.addEventListener('abort', finish, { once: true })
-  const publish = (next: Result<ModelingResourcePayload>) => {
-    frame = next
-    wake()
-  }
-  const task = transport.subscribeSse('/api/modeling/stream/resource', (input) => {
-    if (!input.ok) {
-      publish(input)
-      return
-    }
-    const { value } = input
-    if (resource.kind === 'workflow-run'
-      ? 'runId' in value && value.runId === resource.runId
-      : 'features' in value && value.projectId === resource.projectId
-        && (resource.kind === 'graph' ? 'syncStatus' in value : 'graphdbSyncStatus' in value)) publish(input)
-  }, {
-    signal: lifetime, query: new URLSearchParams({ address }),
-    onDisconnect() {
-      publish({ ok: false, error: { code: MODELING_ERROR_CODES.INTERNAL, message: 'Modeling stream disconnected', details: {} } })
-    },
-  }).catch(() => { control.abort() })
-  try {
-    while (!lifetime.aborted) {
-      if (frame === undefined) await new Promise<void>((resolve) => { wake = resolve })
-      if (frame === undefined) continue
-      const current = frame
-      frame = undefined
-      yield current.ok ? current : resourceFailure(current.error.message)
-    }
-  } finally {
-    lifetime.removeEventListener('abort', finish)
-    control.abort()
-    await task
-  }
-}
 
 /**
  * Connects live workflow resources, transcript cards, and Root Session HITL.

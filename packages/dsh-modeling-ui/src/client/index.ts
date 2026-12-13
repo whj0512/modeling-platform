@@ -9,6 +9,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Adds the sidebar panel list contract to the slot registry.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
+import { ModelingSettingsSection } from './settings/ModelingSettingsSection.tsx'
+import settingsCss from './settings/settings.css?inline'
 import { en, zh } from './locales.ts'
 import { registerSkillAssetCenter } from './skills/index.ts'
 import css from './style.css?inline'
@@ -27,6 +29,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
+export type { SessionUiStore } from './store/session-ui.ts'
+export { registerScenarioTemplates } from './templates/index.ts'
+
 /** Services required on the Client before mounting. */
 export const inject = ['slots', 'layout', 'locale', 'connection', 'sessions', 'inputTriggers', 'resources', 'sidebarRight']
 
@@ -40,7 +45,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = '@modeling/dsh-modeling-ui'
-    style.textContent = `${themeCss}\n${css}\n@scope (.modeling-studio-canvas) { ${flowCss} }\n${studioCss}`
+    style.textContent = `${settingsCss}\n${themeCss}\n${css}\n@scope (.modeling-studio-canvas) { ${flowCss} }\n${studioCss}`
     document.head.append(style)
     return () => { style.remove() }
   }, 'modeling-ui: styles')
@@ -48,4 +53,8 @@ export function apply(ctx: Context): void {
   registerScenarioTemplates(ctx, transport)
   registerWorkflowUi(ctx, transport)
   registerWorkflowStudio(ctx, transport)
+  ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section', id: 'modeling.settings', locale: 'modeling', order: 120,
+    label: () => ctx.locale.bind('modeling')('settingsTitle'), inject: () => ({ transport }),
+  }, ModelingSettingsSection)), 'modeling-ui: project settings')
 }

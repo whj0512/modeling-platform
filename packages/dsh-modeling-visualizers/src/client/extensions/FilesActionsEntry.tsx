@@ -11,6 +11,7 @@ type FilesActionsEntryProps =
   & PropsLocale<'modelingFiles'>
   & {
     readonly transport: ModelingClientTransport
+    readonly openDiff?: (uri: string) => void
     readonly pluginSignal: AbortSignal
   }
 
@@ -19,7 +20,7 @@ type FilesActionsEntryProps =
  * @param props - native Slot owner props, translation and authenticated transport.
  * @returns the two file-tree actions and the active dialog.
  */
-export function FilesActionsEntry({ absolutePath, sessionId, transport, pluginSignal, t }: FilesActionsEntryProps) {
+export function FilesActionsEntry({ absolutePath, sessionId, transport, pluginSignal, t, openDiff }: FilesActionsEntryProps) {
   const [mode, setMode] = useState<'history' | 'import' | undefined>()
   const [baselineId, setBaselineId] = useState('')
   const [files, setFiles] = useState<readonly File[]>([])
@@ -89,6 +90,7 @@ export function FilesActionsEntry({ absolutePath, sessionId, transport, pluginSi
       </header>
       {mode === 'history'
         ? <VersionHistoryPopover key={absolutePath} workspaceRoot={absolutePath} sessionId={sessionId}
+          {...(openDiff ? { openDiff: (uri: string) => { setMode(undefined); openDiff(uri) } } : {})}
           transport={transport} pluginSignal={pluginSignal} t={t} />
         : <form className="modeling-file-form" onSubmit={(event) => {
           event.preventDefault()

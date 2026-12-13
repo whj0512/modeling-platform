@@ -45,6 +45,7 @@ interface SessionState {
   readonly scope: SessionScope
   readonly dispose: () => Promise<void>
   readonly prefills: Map<string, SlotValues>
+  pendingSelection?: { readonly quote?: string; readonly template?: string }
   activeTemplateDraft: TemplateSlotDraft | undefined
 }
 
@@ -100,6 +101,7 @@ export class SessionUiStore {
     }))
     state.activeTemplateDraft = { generation: ++this.generation, template, slots }
     state.prefills.delete(template.templateId)
+    if (state.pendingSelection?.template === template.templateId) delete state.pendingSelection
     this.emit(sessionId)
   }
 
@@ -139,6 +141,30 @@ export class SessionUiStore {
     } else {
       state.prefills.set(templateId, { ...state.prefills.get(templateId), ...slots })
     }
+  }
+
+  /**
+   * Queues delivery until the selected Session's composer has mounted.
+   * @param sessionId - owner of the selection.
+   * @param selection - literal quote or manually triggered template hint.
+   */
+  stage(sessionId: SessionId, selection: NonNullable<SessionState['pendingSelection']>): void {
+    const state = this.ensureSession(sessionId)
+    if (!state) return
+    state.pendingSelection = selection
+    this.emit(sessionId)
+  }
+
+  /** @param sessionId - receiving Session. @returns pending handoff for the dock. */
+  pending(sessionId: SessionId) {
+    return this.sessions.get(sessionId)?.pendingSelection
+  }
+
+  /** @param sessionId - Session whose handoff has been consumed or dismissed. */
+  dismiss(sessionId: SessionId): void {
+    const state = this.sessions.get(sessionId)
+    if (state) delete state.pendingSelection
+    this.emit(sessionId)
   }
 
   /**

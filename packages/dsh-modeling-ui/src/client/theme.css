@@ -4,6 +4,8 @@
 
 .modeling-surface,
 .modeling-scenario,
+.modeling-selection-hint,
+.modeling-settings,
 .modeling-workflow-card,
 .modeling-workflow-preparing,
 .modeling-studio,
@@ -92,6 +94,8 @@
 
 body[data-ds-dark-theme] .modeling-surface,
 body[data-ds-dark-theme] .modeling-scenario,
+body[data-ds-dark-theme] .modeling-selection-hint,
+body[data-ds-dark-theme] .modeling-settings,
 body[data-ds-dark-theme] .modeling-workflow-card,
 body[data-ds-dark-theme] .modeling-workflow-preparing,
 body[data-ds-dark-theme] .modeling-studio,

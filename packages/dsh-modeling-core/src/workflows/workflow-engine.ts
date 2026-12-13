@@ -230,7 +230,10 @@ export class ModelingWorkflowEngine {
     private readonly runtime: WorkflowRuntime,
     private readonly config: WorkflowEngineConfig,
   ) {
-    this.pool = new ConcurrencyPool(this.config.maxConcurrency, sessionId => this.runtime.hostSlots(sessionId))
+    this.pool = new ConcurrencyPool(
+      id => this.projects.get(id).maxConcurrency ?? this.config.maxConcurrency,
+      sessionId => this.runtime.hostSlots(sessionId),
+    )
   }
 
   /**
@@ -863,7 +866,8 @@ export class ModelingWorkflowEngine {
         await this.batchItem(state, context, body, item)
       }
     }
-    const workers = Math.min(items.length, node.concurrency ?? this.config.maxConcurrency, this.config.maxConcurrency)
+    const limit = this.projects.get(context.project.projectId).maxConcurrency ?? this.config.maxConcurrency
+    const workers = Math.min(items.length, node.concurrency ?? limit, limit)
     const results = await Promise.allSettled(Array.from({ length: workers }, work))
     const error = results.find(result => result.status === 'rejected')
     if (error !== undefined) throw error.reason

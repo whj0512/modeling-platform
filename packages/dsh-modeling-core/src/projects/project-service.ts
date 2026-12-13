@@ -191,11 +191,12 @@ export class ModelingProjectService {
    * Lists the most recent audit records for one workspace.
    * @param projectId - project identity.
    * @param limit - optional maximum result count.
+   * @param offset - number of earlier rows to skip.
    * @returns recent immutable records.
    */
-  listAuditRecords(projectId: ProjectId, limit?: number): readonly AuditRecord[] {
+  listAuditRecords(projectId: ProjectId, limit?: number, offset = 0): readonly AuditRecord[] {
     this.get(projectId)
     return Array.from(this.audit.entries(), ([, record]) => record).filter(record => record.projectId === projectId)
-      .sort((left, right) => right.timestamp.localeCompare(left.timestamp)).slice(0, limit)
+      .sort((left, right) => right.timestamp.localeCompare(left.timestamp)).slice(offset, limit === undefined ? undefined : offset + limit)
   }
 }

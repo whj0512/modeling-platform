@@ -5,11 +5,24 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 // Adds the native slash trigger registry to Cordis.
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 
+import { createElement } from 'react'
+import type { ReactNode } from 'react'
+import { ProjectSettings } from '../settings/ProjectSettings.tsx'
 import { SessionUiStore } from '../store/session-ui.ts'
 import type { ModelingClientTransport } from '../transport/client.ts'
 import { ScenarioSlotBar } from './ScenarioSlotBar.tsx'
 import { templateTitle } from './template-copy.ts'
 import { createScenarioTriggerSource } from './trigger-source.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Shared Session drafts and workspace settings for the modeling clients. */
+    modelingSessionUi: {
+      readonly store: Pick<SessionUiStore, 'stage' | 'prefillTemplateSlot'>
+      readonly settings: (workspaceRoot: string) => ReactNode
+    }
+  }
+}
 
 /**
  * Installs the modeling scenario UI and its disposable Session draft store.
@@ -20,6 +33,12 @@ export function registerScenarioTemplates(ctx: Context, transport: ModelingClien
   const sessions = ctx.sessions
   const store = new SessionUiStore(id => sessions.scope(id))
   const lifetime = new AbortController()
+  ctx.effect(() => ctx.provide('modelingSessionUi', {
+    store,
+    settings: (workspaceRoot: string) => createElement(ProjectSettings, {
+      workspaceRoot, transport, t: ctx.locale.bind('modeling'), key: workspaceRoot,
+    }),
+  }), 'modeling-templates: shared Session actions')
   ctx.effect(() => async () => {
     lifetime.abort()
     await store.dispose()

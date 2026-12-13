@@ -117,7 +117,7 @@ describe('Phase 2 Client plugin lifecycle', () => {
     for (let round = 0; round < 2; round++) {
       const fiber = ctx.plugin(apply)
       await fiber.await()
-      expect([...registrations]).toEqual(['main', 'sidebar.panellist', 'conversation.input.dock', 'tool.call.toolview'])
+      expect([...registrations]).toEqual(['main', 'sidebar.panellist', 'conversation.input.dock', 'tool.call.toolview', 'settings.section'])
       expect([...resources]).toEqual(['modeling'])
       expect([...triggers]).toEqual(['modeling-scenarios'])
       expect([...dictionary]).toEqual(['modeling'])

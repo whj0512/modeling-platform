@@ -2,13 +2,14 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelingClientTransport } from '@modeling/dsh-modeling-ui/client/transport'
-import { relativePathSchema } from '@modeling/dsh-modeling-protocol'
+import { buildModelingResourceUri, relativePathSchema } from '@modeling/dsh-modeling-protocol'
 import type { ModelingProjectRecord, ProjectBaseline, ProjectSnapshotManifest, Result, SnapshotDiffResult, SnapshotId, SnapshotScope } from '@modeling/dsh-modeling-protocol'
 
 type VersionHistoryPopoverProps = PropsLocale<'modelingFiles'> & {
   readonly workspaceRoot: string
   readonly sessionId: string
   readonly transport: ModelingClientTransport
+  readonly openDiff?: (uri: string) => void
   readonly pluginSignal: AbortSignal
 }
 
@@ -36,7 +37,7 @@ function snapshotScope(dir: string): SnapshotScope {
  * @param props - workspace identity, lifecycle, translation and typed transport.
  * @returns the workspace history controls and selected version details.
  */
-export function VersionHistoryPopover({ workspaceRoot, sessionId, transport, pluginSignal, t }: VersionHistoryPopoverProps) {
+export function VersionHistoryPopover({ workspaceRoot, sessionId, transport, pluginSignal, t, openDiff }: VersionHistoryPopoverProps) {
   const [history, setHistory] = useState<History>()
   const [feature, setFeature] = useState('')
   const [left, setLeft] = useState('')
@@ -168,6 +169,10 @@ export function VersionHistoryPopover({ workspaceRoot, sessionId, transport, plu
           <option value="">{t('choose')}</option>{snapshotsOptions}
         </select></label>
         <button type="button" disabled={busy || leftId === undefined || rightId === undefined || leftId === rightId} onClick={() => { compare() }}>{t('compare')}</button>
+        {openDiff && leftId && rightId && leftId !== rightId && (['text', 'chunks'] as const).map(mode =>
+          <button key={mode} type="button" disabled={busy} onClick={() => { openDiff(buildModelingResourceUri({
+            kind: 'diff', projectId, left: leftId, right: rightId, mode,
+          })) }}>{t(mode === 'text' ? 'dslDiff' : 'chunkDiff')}</button>)}
       </div>
       {diff === undefined ? null : <section aria-label={t('changes')}>
         {diff.added.length + diff.removed.length + diff.modified.length === 0 ? <p>{t('noChanges')}</p> :

@@ -51,6 +51,11 @@ function defaultValue(slot: Slot, context: TemplateAutoContext): string | undefi
   }
 }
 
+// The target Harness exposes insertQuote ahead of the published declaration.
+function supportsQuote(actions: object): actions is { insertQuote: (text: string) => boolean } {
+  return 'insertQuote' in actions && typeof actions.insertQuote === 'function'
+}
+
 function isFilled(value: Value | undefined): boolean {
   return value === true || (typeof value === 'string' && value.trim() !== '') || (Array.isArray(value) && value.length > 0)
 }
@@ -363,7 +368,29 @@ export function ScenarioSlotBar({ sessionList, ...props }: ScenarioSlotBarProps)
     () => store.get(addressedSessionId),
   )
   const workspace = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot().byId[addressedSessionId]?.cwd)
-  if (draft === undefined || session.removed) return null
+  const pending = useSyncExternalStore(
+    listener => store.subscribe(addressedSessionId, listener),
+    () => store.pending(addressedSessionId),
+  )
+  const { inputActions } = props
+  useEffect(() => {
+    if (!pending?.quote || store.pending(addressedSessionId) !== pending || session.removed) return
+    if (supportsQuote(inputActions) && inputActions.insertQuote(pending.quote)) {
+      store.dismiss(addressedSessionId)
+    }
+  }, [pending, inputActions, addressedSessionId, store, session.removed])
+  if (session.removed) return null
+  const hint = pending && <div role="status" className="modeling-selection-hint">
+    <span className="modeling-selection-hint-text">
+      <DetailsIcon size={14} />
+      <span>{pending.quote ? t('selectionRetry') : t('selectionPick') + ' /' + (pending.template ?? '')}</span>
+    </span>
+    <span className="modeling-selection-hint-actions">
+      {pending.quote && <button type="button" onClick={() => { store.stage(addressedSessionId, { ...pending }) }}>{t('selectionAgain')}</button>}
+      <button type="button" onClick={() => { store.dismiss(addressedSessionId) }}>{t('close')}</button>
+    </span>
+  </div>
+  if (draft === undefined) return hint ?? null
   if (workspace === undefined || workspace === '') {
     return <section className="modeling-scenario modeling-scenario-notice" aria-label={t('scenarioSection')}>
       <p className="modeling-scenario-status" role="status">
@@ -376,5 +403,5 @@ export function ScenarioSlotBar({ sessionList, ...props }: ScenarioSlotBarProps)
       </button>
     </section>
   }
-  return <ScenarioTemplateForm key={String(draft.generation) + ':' + workspace} {...props} workspaceRoot={workspace} draft={draft} />
+  return <>{hint}<ScenarioTemplateForm key={String(draft.generation) + ':' + workspace} {...props} workspaceRoot={workspace} draft={draft} /></>
 }

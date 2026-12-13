@@ -112,7 +112,9 @@ export function G6PropertiesPanel(props: G6PropertiesPanelProps) {
         <QuoteIcon size={13} />
         <span>{t('dslQuote')}</span>
       </Button>}
-      {onTriggerAction && <Button size="sm" variant="outline" onClick={() => { onTriggerAction(element) }}>
+      {onTriggerAction && <Button size="sm" variant="outline" onClick={() => {
+        onTriggerAction(element, element.type === 'circle' ? element : props.nodes.find(item => item.id === element.source))
+      }}>
         <SparkCheckIcon size={13} />
         <span>{t('graphCheck')}</span>
       </Button>}

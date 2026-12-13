@@ -18,6 +18,7 @@ export interface DslDualViewEditorProps extends DslServices {
   readonly highlightRequirementId?: string
   readonly toolbar?: HTMLElement | null
   readonly openResource: (address: string) => void
+  readonly onAlign?: (selection: SelectionContext) => void
   readonly onQuote: (selection: SelectionContext) => boolean
 }
 
@@ -82,6 +83,7 @@ function Surface(props: DslDualViewEditorProps) {
     <Button size="sm" disabled={!projectId} onClick={() => {
       void compare().catch((error: unknown) => { notify(error instanceof Error ? error.message : t('error')) })
     }}>{t('dslDiff')}</Button>
+    {props.onAlign && active && <Button size="sm" onClick={() => { props.onAlign?.({ ...active, filePath, dimension }) }}>{t('wbAlign')}</Button>}
     <Button size="sm" disabled={!active} onClick={quote}>{t('dslQuote')}</Button>
   </div>
   const { failure, graph } = visual
