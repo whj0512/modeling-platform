@@ -389,6 +389,7 @@ export function WorkflowStudioPage({ transport, pluginSignal, t }: WorkflowStudi
               } } : {})} />
             {editing && <NodeInspectorDrawer key={nodeId ?? selectedEdge ?? 'workflow'} graph={graph} t={t} node={selected} edge={edge}
               releases={releases} latest={latest} evaluators={data?.evaluators ?? []} contract={id => nodeContract(graph, id, skills, find)}
+              transport={transport} pluginSignal={pluginSignal}
               onNode={onNode} onEdge={(changed) => {
                 const id = edgeId(changed)
                 update(current => ({

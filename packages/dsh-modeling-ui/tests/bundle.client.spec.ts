@@ -3,6 +3,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import * as jsxRuntime from 'react/jsx-runtime'
 import * as react from 'react'
+import * as reactClient from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // The Harness web shell seeds ui-primitives as a prebuilt platform singleton via PLATFORM_MODULES.
@@ -102,12 +103,14 @@ describe('Phase 2 Client plugin lifecycle', () => {
       const factoryRequire = vi.fn((id: string) => {
         if (id === 'react') return react
         if (id === 'react-dom') return {}
+        if (id === 'react-dom/client') return reactClient
         if (id === 'react/jsx-runtime') return jsxRuntime
         if (id === '@deepseek-ai/dsh-client-ui-primitives') return {}
         throw new Error('Unexpected client dependency: ' + id)
       })
       const result: unknown = entry.factory(factoryRequire)
       expect(result === null || typeof result !== 'object' ? undefined : typeof Reflect.get(result, 'apply')).toBe('function')
+      if (pkg === 'visualizers') expect(factoryRequire).toHaveBeenCalledWith('react-dom/client')
       if (pkg === 'ui') {
         expect(factoryRequire).toHaveBeenCalledWith('react')
         expect(factoryRequire).toHaveBeenCalledWith('react/jsx-runtime')

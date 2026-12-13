@@ -2710,10 +2710,223 @@ html[data-platform='darwin'] .modeling-skill-header {
 }
 
 .modeling-workflow-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: var(--modeling-radius-md);
   border: 1px solid var(--modeling-warn-border);
   background: var(--modeling-warn-bg);
+}
+
+.modeling-workflow-target-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--modeling-ink-secondary);
+}
+
+/* ---------- GraphDB Destination Picker ---------- */
+
+.modeling-graphdb-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: var(--modeling-hairline) solid var(--modeling-border-subtle);
+  border-radius: var(--modeling-radius-md);
+  background: var(--modeling-bg-sidebar);
+}
+
+.modeling-graphdb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: 10px 12px;
+}
+
+.modeling-graphdb-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 5px;
+}
+
+.modeling-graphdb-row {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.modeling-graphdb-field :where(input:not([type='checkbox']), select) {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-width: 0;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: var(--modeling-hairline) solid var(--modeling-border-default);
+  border-radius: var(--modeling-radius-sm);
+  background: var(--modeling-bg-control);
+  color: var(--modeling-ink-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 30px;
+  text-align: start;
+  transition:
+    border-color var(--modeling-duration-fast) var(--modeling-ease),
+    background-color var(--modeling-duration-fast) var(--modeling-ease);
+}
+
+.modeling-graphdb-row > :where(input:not([type='checkbox']), select) {
+  flex: 1 1 140px;
+}
+
+.modeling-graphdb-field :where(input:not([type='checkbox']), select):focus {
+  border-color: var(--modeling-accent);
+}
+
+.modeling-graphdb-field :where(input:not([type='checkbox']), select)[aria-invalid='true'] {
+  border-color: var(--modeling-danger);
+}
+
+.modeling-graphdb-field :where(input:not([type='checkbox']), select):disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.modeling-graphdb-action-btn,
+.modeling-graphdb-primary-btn,
+.modeling-graphdb-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: var(--modeling-hairline) solid var(--modeling-border-default);
+  border-radius: var(--modeling-radius-sm);
+  background: var(--modeling-bg-control);
+  color: var(--modeling-ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--modeling-duration-fast) var(--modeling-ease),
+    border-color var(--modeling-duration-fast) var(--modeling-ease),
+    color var(--modeling-duration-fast) var(--modeling-ease);
+}
+
+.modeling-graphdb-primary-btn {
+  border-color: transparent;
+  background: var(--modeling-accent);
+  color: var(--modeling-ink-on-accent);
+}
+
+.modeling-graphdb-close-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.modeling-graphdb-picker :where(button):disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.modeling-graphdb-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--modeling-ink-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.modeling-graphdb-hint[data-tone='safe'] {
+  color: var(--modeling-safe);
+}
+
+.modeling-graphdb-hint[data-tone='warn'] {
+  color: var(--modeling-warn);
+}
+
+.modeling-graphdb-hint[data-tone='danger'] {
+  color: var(--modeling-danger);
+}
+
+.modeling-graphdb-create {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--modeling-hairline) solid var(--modeling-accent-border);
+  border-radius: var(--modeling-radius-sm);
+  background: var(--modeling-bg-card);
+}
+
+.modeling-graphdb-create-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--modeling-ink-primary);
+}
+
+.modeling-graphdb-create-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 8px 10px;
+}
+
+.modeling-graphdb-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--modeling-danger-border);
+  border-radius: var(--modeling-radius-sm);
+  background: var(--modeling-danger-bg);
+  color: var(--modeling-danger);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.modeling-graphdb-create-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (hover: hover) {
+  .modeling-graphdb-action-btn:hover:not(:disabled),
+  .modeling-graphdb-close-btn:hover:not(:disabled) {
+    background: var(--modeling-bg-hover);
+    border-color: var(--modeling-border-strong);
+    color: var(--modeling-ink-primary);
+  }
+
+  .modeling-graphdb-primary-btn:hover:not(:disabled) {
+    background: var(--modeling-accent-hover);
+    border-color: transparent;
+  }
 }
 
 .modeling-workflow-review-box {

@@ -7,6 +7,9 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import { MODELING_ERROR_CODES } from '@modeling/dsh-modeling-protocol'
 import type { PromptTemplateSpec, TemplateAutoContext, TemplateCompileDraft } from '@modeling/dsh-modeling-protocol'
 
+import {
+  DEFAULT_GRAPHDB_URL, GraphdbDestinationPicker, isValidGraphdbRepoId, isValidGraphdbUrl, normalizeGraphdbUrlText,
+} from '../graphdb/GraphdbDestinationPicker.tsx'
 import { AlertIcon, CloseIcon, DetailsIcon, FolderIcon, LockIcon, UploadIcon } from '../skills/SkillIcons.tsx'
 import type { SessionUiStore, TemplateSlotDraft } from '../store/session-ui.ts'
 import type { ModelingClientTransport } from '../transport/client.ts'
@@ -41,7 +44,7 @@ function defaultValue(slot: Slot, context: TemplateAutoContext): string | undefi
   switch (slot.key) {
     case 'sourceDoc': return context.sourceDoc
     case 'mineruMd': return context.mineruMd
-    case 'repoUrl': return context.graphdbConfig?.repoUrl
+    case 'repoUrl': return context.graphdbConfig?.repoUrl ?? DEFAULT_GRAPHDB_URL
     case 'repoId': return context.graphdbConfig?.repoId
     case 'outputTtlPath': return slot.placeholder
     default: return undefined
@@ -169,17 +172,25 @@ function ScenarioTemplateForm({
   const slots = suggestedSlots(draft, context)
   const authorization = template.requiresExplicitAuth
   const isRoot = session.subagent === null
+  const repoUrlSlot = template.userSlots.find(slot => slot.key === 'repoUrl')
+  const repoIdSlot = template.userSlots.find(slot => slot.key === 'repoId')
+  const hasGraphPicker = repoUrlSlot !== undefined && repoIdSlot !== undefined
   const repoUrl = typeof slots.repoUrl === 'string' ? slots.repoUrl : ''
   const repoId = typeof slots.repoId === 'string' ? slots.repoId : ''
-  const repoValid = /^https?:\/\/[^\s]+$/i.test(repoUrl) && /^[^\s/#?]+$/u.test(repoId)
+  const repoValid = isValidGraphdbUrl(repoUrl) && isValidGraphdbRepoId(repoId)
+  const graphSlotReady = !hasGraphPicker
+    || (((!repoUrlSlot.required && repoUrl.trim() === '') || isValidGraphdbUrl(repoUrl))
+      && ((!repoIdSlot.required && repoId.trim() === '') || isValidGraphdbRepoId(repoId)))
   const isAuthorized = authorization === undefined || (repoValid && isRoot && slots.explicitAuth === true)
   const allFilled = template.userSlots.every(slot => !slot.required || isFilled(slots[slot.key]))
-  const enabled = context !== undefined && action === undefined && allFilled && isAuthorized && input.phase === 'plain'
+  const enabled = context !== undefined && action === undefined && allFilled && graphSlotReady && isAuthorized && input.phase === 'plain'
   const showDrift = context !== undefined && ['model-ontology-infer', 'model-relations-query'].includes(template.templateId)
     && (context.graphdbStatus === 'stale' || (repoId !== '' && repoId !== context.graphdbConfig?.repoId)
-      || (repoUrl !== '' && repoUrl !== context.graphdbConfig?.repoUrl)
+      || (repoUrl !== '' && normalizeGraphdbUrlText(repoUrl) !== normalizeGraphdbUrlText(context.graphdbConfig?.repoUrl ?? ''))
       || (context.graphdbStatus === 'never-synced' && context.files.some(file => file.format === 'ttl')))
   const revealed = preview?.draft === draft ? preview.prompt : undefined
+  const regularSlots = template.userSlots.filter(slot =>
+    slot.type !== 'auth-confirm' && (!hasGraphPicker || (slot.key !== 'repoUrl' && slot.key !== 'repoId')))
 
   function run(kind: Action, failure: Failure, operation: (signal: AbortSignal) => Promise<void>): void {
     if (request.current !== undefined) return
@@ -273,11 +284,27 @@ function ScenarioTemplateForm({
         ) : null}
       </div>
       {showDrift ? <p className="modeling-scenario-warning" role="status"><AlertIcon size={14} /><span>{t('scenarioDrift')}</span></p> : null}
-      <div className="modeling-scenario-fields">
-        {template.userSlots.filter(slot => slot.type !== 'auth-confirm').map(slot => <ScenarioField key={slot.key}
-          slot={slot} value={slots[slot.key]} label={slotTitle(template, slot, t)} context={context} disabled={action !== undefined} t={t}
-          onChange={(value) => { store.setSlot(addressedSessionId, slot.key, value) }} onUpload={(file) => { upload(slot, file) }} />)}
-      </div>
+      {regularSlots.length === 0 ? null : (
+        <div className="modeling-scenario-fields">
+          {regularSlots.map(slot => <ScenarioField key={slot.key}
+            slot={slot} value={slots[slot.key]} label={slotTitle(template, slot, t)} context={context} disabled={action !== undefined} t={t}
+            onChange={(value) => { store.setSlot(addressedSessionId, slot.key, value) }} onUpload={(file) => { upload(slot, file) }} />)}
+        </div>
+      )}
+      {!hasGraphPicker ? null : (
+        <GraphdbDestinationPicker
+          repoUrl={repoUrl}
+          repoId={repoId}
+          transport={transport}
+          t={t}
+          disabled={action !== undefined}
+          requiredUrl={repoUrlSlot.required}
+          requiredRepo={repoIdSlot.required}
+          pluginSignal={pluginSignal}
+          onRepoUrlChange={(value) => { store.setSlot(addressedSessionId, 'repoUrl', value) }}
+          onRepoIdChange={(value) => { store.setSlot(addressedSessionId, 'repoId', value) }}
+        />
+      )}
       {authorization === undefined ? null : <fieldset className="modeling-scenario-auth">
         <legend><LockIcon size={13} /><span>{t('scenarioAuthScope')}</span></legend>
         <div className="modeling-scenario-auth-meta">

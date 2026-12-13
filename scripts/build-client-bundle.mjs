@@ -18,7 +18,7 @@ const output = await build({
   jsx: 'automatic',
   target: 'es2024',
   external: [
-    'react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/cordis',
+    'react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', '@deepseek-ai/cordis',
     '@deepseek-ai/dsh-client-ui-primitives', ...client.inject,
   ],
   define: { 'process.env.NODE_ENV': '"production"' },

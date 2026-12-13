@@ -36,7 +36,7 @@ export async function projectFixture(retainRecentRuns = 20) {
   return {
     root: project.workspaceRoot, projectId: project.projectId, projects, auditRows, signal,
     versions: new ProjectVersionStore(projects, retainRecentRuns),
-    async cleanup() {
+    cleanup: async () => {
       await projects.close()
       await rm(root, { recursive: true, force: true })
     },

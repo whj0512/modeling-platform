@@ -14,7 +14,9 @@ import { ModelingWorkspaceGuard } from '../src/projects/workspace-guard.ts'
 import { builtinSkillContracts } from '../src/skills/builtin-contracts.ts'
 import { runAuthorizedGraphdb } from '../src/tools/graphdb-guard-hook.ts'
 import { builtinWorkflows } from '../src/workflows/builtin-workflows.ts'
-import { HarnessWorkflowRuntime } from '../src/workflows/harness-runtime.ts'
+import {
+  HarnessWorkflowRuntime, isAboxTtlPath, resolveAboxTtlPath, summarizeRelationsReport,
+} from '../src/workflows/harness-runtime.ts'
 import { ModelingHitlAuthorization } from '../src/workflows/hitl-auth.ts'
 import { ModelingWorkflowEngine } from '../src/workflows/workflow-engine.ts'
 import type { WorkflowRuntime } from '../src/workflows/workflow-engine.ts'
@@ -117,19 +119,24 @@ describe('Phase 4 workflow execution', () => {
     expect(merge).toHaveBeenCalledExactlyOnceWith(items.map(item => item.values), expect.objectContaining({ stagePath: 'fixture/merge' }))
   })
 
-  it('refreshes the itemization shortcuts of existing built-in releases without replacing their graphs', async () => {
+  it('refreshes the authored shortcuts of existing built-in releases without replacing their graphs', async () => {
     const f = await fixture()
     await f.catalog.seed(builtinWorkflows.map(({ definition }) => ({ definition })))
     for (const id of ['wf-1', 'wf-e2e']) expect(f.templates.get(id)?.userSlots.map(slot => slot.key)).toEqual(['source'])
+    expect(f.templates.get('wf-3')?.userSlots).toEqual([])
 
     await f.catalog.seed(builtinWorkflows)
-    for (const { definition } of builtinWorkflows.filter(bundle => bundle.template !== undefined)) {
+    for (const { definition } of builtinWorkflows.filter(bundle => ['wf-1', 'wf-e2e'].includes(bundle.definition.workflowId))) {
       expect(f.catalog.getVersion(definition.workflowId, definition.version)).toEqual(definition)
       expect(f.templates.get(definition.workflowId)?.userSlots).toMatchObject([
         { key: 'sourceDoc', fileFormats: ['docx', 'pdf'], required: true },
         { key: 'mineruMd', fileFormats: ['md'], required: true },
       ])
     }
+    expect(f.templates.get('wf-3')?.userSlots).toMatchObject([
+      { key: 'repoUrl', type: 'text', required: true },
+      { key: 'repoId', type: 'text', required: true },
+    ])
   })
 
   it('REG-02 blocks downstream test generation when deterministic alignment reports a partial match', async () => {
@@ -822,5 +829,261 @@ describe('Phase 4 workflow execution', () => {
     expect(peakInSession).toBe(1)
     expect(runA.status).toBe('succeeded')
     expect(runB.status).toBe('succeeded')
+  })
+
+  it('propagates Root Session chosen GraphDB URL and repository through wf-3 while rejecting operation tampering', async () => {
+    const observedScopes: { readonly op: string; readonly repoUrl: string; readonly repoId: string }[] = []
+    let queryValues: Readonly<Record<string, unknown>> = {}
+    const f = await fixture({
+      graphdbScope(context) {
+        return {
+          repoUrl: typeof context.values.repoUrl === 'string' ? context.values.repoUrl : 'http://localhost:7200',
+          repoId: typeof context.values.repoId === 'string' ? context.values.repoId : 'requirement',
+        }
+      },
+      graphdb(operation, scope) {
+        observedScopes.push({ op: operation, repoUrl: scope.repoUrl, repoId: scope.repoId })
+        return Promise.resolve({ summary: 'ok', artifactPaths: [] })
+      },
+      executeSkill(node, context, onChild) {
+        void onChild('child-' + node.nodeId)
+        if (node.nodeId === 'query') queryValues = context.values
+        return Promise.resolve({
+          summary: node.label, artifactPaths: [],
+          ...(node.nodeId === 'ttl' ? { bindings: { ttlPath: 'output/abox.ttl' } } : {}),
+        })
+      },
+    }, true)
+    await f.catalog.seed(builtinWorkflows)
+
+    const wf3Task = f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-3'), workspaceRoot: f.workspace.root,
+    }, 'session', 'call-wf3-custom', f.workspace.signal)
+
+    const uploadGate = await observe(f.first, () => f.first.pending('session').find(
+      item => item.request.stagePath === 'wf-3/authorize-upload',
+    ))
+    expect(uploadGate.request.scopeDetail).toMatchObject({
+      kind: 'graphdb-auth', scope: { repoUrl: 'http://localhost:7200', repoId: 'requirement' },
+    })
+    if (uploadGate.request.scopeDetail.kind !== 'graphdb-auth') throw new Error('Expected graphdb-auth scope')
+
+    // Reject operation privilege escalation
+    await expect(f.first.resolveHitl({
+      runId: uploadGate.runId, gateId: uploadGate.request.gateId, decision: 'approved',
+      confirmedScope: {
+        kind: 'graphdb-auth',
+        scope: { ...uploadGate.request.scopeDetail.scope, allowedOps: ['append-abox', 'clear-repo'] },
+      },
+    })).rejects.toMatchObject({ code: MODELING_ERROR_CODES.AUTHORIZATION_REQUIRED })
+
+    // Reject invalid repository ID
+    await expect(f.first.resolveHitl({
+      runId: uploadGate.runId, gateId: uploadGate.request.gateId, decision: 'approved',
+      confirmedScope: {
+        kind: 'graphdb-auth',
+        scope: { ...uploadGate.request.scopeDetail.scope, repoId: 'bad/repo' },
+      },
+    })).rejects.toMatchObject({ code: MODELING_ERROR_CODES.INVALID_INPUT })
+
+    // Approve with user-selected GraphDB server and new repository
+    await f.first.resolveHitl({
+      runId: uploadGate.runId, gateId: uploadGate.request.gateId, decision: 'approved',
+      confirmedScope: {
+        kind: 'graphdb-auth',
+        scope: { ...uploadGate.request.scopeDetail.scope, repoUrl: 'http://192.168.10.20:7200/', repoId: 'vehicle_v2' },
+      },
+    })
+
+    const inferGate = await observe(f.first, () => f.first.pending('session').find(
+      item => item.request.stagePath === 'wf-3/authorize-inference',
+    ))
+    expect(inferGate.request.scopeDetail).toMatchObject({
+      kind: 'graphdb-auth', scope: { repoUrl: 'http://192.168.10.20:7200', repoId: 'vehicle_v2' },
+    })
+    await f.first.resolveHitl({
+      runId: inferGate.runId, gateId: inferGate.request.gateId, decision: 'approved',
+      confirmedScope: inferGate.request.scopeDetail,
+    })
+
+    const finished = await wf3Task
+    expect(finished.status).toBe('succeeded')
+    expect(observedScopes).toEqual([
+      { op: 'append-abox', repoUrl: 'http://192.168.10.20:7200', repoId: 'vehicle_v2' },
+      { op: 'run-inference', repoUrl: 'http://192.168.10.20:7200', repoId: 'vehicle_v2' },
+    ])
+    expect(queryValues).toMatchObject({ repoUrl: 'http://192.168.10.20:7200', repoId: 'vehicle_v2' })
+    const uploadAudit = [...f.workspace.auditRows.values()].find(row => row.targetResource === 'http://192.168.10.20:7200/vehicle_v2')
+    expect(uploadAudit?.details).toMatchObject({
+      requestedDestination: { repoUrl: 'http://localhost:7200', repoId: 'requirement' },
+    })
+  })
+
+  it('filters auxiliary SHACL/report TTLs, supports idempotent dsl-to-ttl reruns, and fails fast on missing or ambiguous ABox TTLs', async () => {
+    expect(isAboxTtlPath('output/418-整车系统限制.ttl')).toBe(true)
+    expect(isAboxTtlPath('output/418-整车系统限制.shacl-report.ttl')).toBe(false)
+    expect(isAboxTtlPath('output/relations.ttl')).toBe(false)
+    expect(isAboxTtlPath('output/_staging/418-整车系统限制.ttl')).toBe(false)
+    expect(isAboxTtlPath('requirement-ontology.ttl')).toBe(false)
+    expect(isAboxTtlPath('requirement-shapes.ttl')).toBe(false)
+
+    // Fresh ABox alongside SHACL report TTL
+    expect(resolveAboxTtlPath(
+      ['output/418-整车系统限制.shacl-report.ttl', 'output/418-整车系统限制.ttl'],
+      ['output/418-整车系统限制.shacl-report.ttl', 'output/418-整车系统限制.ttl', 'output/relations.ttl'],
+    )).toEqual({ path: 'output/418-整车系统限制.ttl', candidates: ['output/418-整车系统限制.ttl'] })
+
+    // Idempotent rerun: freshPaths empty, single existing ABox TTL present
+    expect(resolveAboxTtlPath(
+      [],
+      ['output/418-整车系统限制.ttl', 'output/418-整车系统限制.shacl-report.ttl', 'output/relations.ttl'],
+    )).toEqual({ path: 'output/418-整车系统限制.ttl', candidates: ['output/418-整车系统限制.ttl'] })
+
+    // Ambiguous two ABox TTLs under output/
+    expect(resolveAboxTtlPath(
+      ['output/a.ttl', 'output/b.ttl'],
+      ['output/a.ttl', 'output/b.ttl'],
+    )).toEqual({ candidates: ['output/a.ttl', 'output/b.ttl'] })
+
+    // Exercise HarnessWorkflowRuntime.executeSkill for dsl-to-ttl end-to-end
+    const workspace = await projectFixture()
+    cleanup.push(() => workspace.cleanup())
+    await mkdir(join(workspace.root, 'output'), { recursive: true })
+    const outputTtl = join(workspace.root, 'output', '418-整车系统限制.ttl')
+    const shaclReportTtl = join(workspace.root, 'output', '418-整车系统限制.shacl-report.ttl')
+    await writeFile(outputTtl, '<urn:a> <urn:b> <urn:c> .\n', 'utf8')
+    await writeFile(shaclReportTtl, '<urn:r> <urn:p> <urn:o> .\n', 'utf8')
+
+    let onChildAction: () => Promise<void> = () => Promise.resolve()
+    const ctx = new Context()
+    ctx.reflect.provide('workingDirectory', { get: () => workspace.root })
+    ctx.reflect.provide('skills', {
+      get: () => Promise.resolve({ name: 'dsl-to-ttl', content: 'dsl-to-ttl fixture', resourceBase: undefined }),
+    })
+    ctx.reflect.provide('agents', {
+      get: () => ({ id: 'session-ttl', session: { id: 'session-ttl', header: { cwd: workspace.root } }, ctx }),
+    })
+    ctx.reflect.provide('subagents', {
+      on: () => () => {},
+      startActivation: async ({ childId }: { readonly childId: string }) => {
+        await onChildAction()
+        return {
+          childId,
+          result: Promise.resolve({ stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'ok' }], output: [] }),
+          dispose: () => Promise.resolve(),
+        }
+      },
+    })
+    ctx.reflect.provide('tools', { schemas: () => [], restrict: () => () => {} })
+    const guard = new ModelingWorkspaceGuard(workspace.projects, { get: () => workspace.root } as never)
+    const auth = new ModelingHitlAuthorization(workspace.projects)
+    const runtime = new HarnessWorkflowRuntime(
+      ctx, workspace.projects, workspace.versions, guard, auth,
+      { repoUrl: 'http://localhost:7200', repoId: 'requirement' },
+      name => builtinSkillContracts.get(name),
+      () => 4,
+    )
+    cleanup.push(() => runtime.close())
+    const ttlNode = { kind: 'skill', nodeId: 'ttl', label: 'dsl-to-ttl', skillName: skillNameSchema.parse('dsl-to-ttl') } as const
+    const runCheckpoint = workflowRunCheckpointSchema.parse({
+      recordSchemaVersion: 1, runId: 'run-ttl-test', sessionId: 'session-ttl', parentToolCallId: 'call-ttl',
+      projectId: workspace.projectId, workflowId: 'wf-3', workflowVersion: '1.0.0', status: 'running',
+      rootArgs: {}, stages: {}, dialogueTurns: [], gateResults: [], deliverables: [], updatedAt: '2026-12-13T00:00:00.000Z',
+    })
+    const stageContext = {
+      run: runCheckpoint, project: workspace.projects.get(workspace.projectId),
+      stagePath: 'wf-3/ttl', values: {}, signal: workspace.signal,
+    }
+
+    // 1) Byte-identical rerun: neither TTL changes on disk -> still resolves unique ABox TTL
+    const idempotent = await runtime.executeSkill(ttlNode, stageContext, () => Promise.resolve())
+    expect(idempotent.bindings).toMatchObject({ ttlPath: 'output/418-整车系统限制.ttl', 'abox-ttl': 'output/418-整车系统限制.ttl' })
+    expect(idempotent.artifactPaths).toContain('output/418-整车系统限制.ttl')
+    expect(idempotent.artifactPaths).not.toContain('output/418-整车系统限制.shacl-report.ttl')
+
+    // 2) Fresh ABox + fresh SHACL report -> still ignores SHACL report and binds only ABox TTL
+    onChildAction = async () => {
+      await writeFile(outputTtl, '<urn:a> <urn:b> <urn:c2> .\n', 'utf8')
+      await writeFile(shaclReportTtl, '<urn:r> <urn:p> <urn:o2> .\n', 'utf8')
+    }
+    const freshWithReport = await runtime.executeSkill(ttlNode, stageContext, () => Promise.resolve())
+    expect(freshWithReport.bindings).toMatchObject({ ttlPath: 'output/418-整车系统限制.ttl' })
+    expect(freshWithReport.artifactPaths).toEqual(['output/418-整车系统限制.ttl'])
+
+    // 3) Ambiguous second real ABox TTL -> fails fast in wf-3/ttl before authorize-upload
+    onChildAction = async () => {
+      await writeFile(join(workspace.root, 'output', 'other-project.ttl'), '<urn:x> <urn:y> <urn:z> .\n', 'utf8')
+      await writeFile(outputTtl, '<urn:a> <urn:b> <urn:c3> .\n', 'utf8')
+    }
+    await expect(runtime.executeSkill(ttlNode, stageContext, () => Promise.resolve()))
+      .rejects.toMatchObject({ code: MODELING_ERROR_CODES.WORKFLOW_BLOCKED })
+  })
+
+  it('executes relations-query deterministically on Host without spawning a read-only LLM subagent', async () => {
+    const workspace = await projectFixture()
+    cleanup.push(() => workspace.cleanup())
+    const skillRoot = await mkdtemp(join(tmpdir(), 'modeling-relations-query-skill-'))
+    cleanup.push(() => rm(skillRoot, { recursive: true, force: true }))
+    const scriptsDir = join(skillRoot, 'scripts')
+    await mkdir(scriptsDir, { recursive: true })
+    await writeFile(join(scriptsDir, 'query_relations.py'), [
+      'import json, sys',
+      'from pathlib import Path',
+      'out_idx = sys.argv.index("--output") + 1',
+      'stem = Path(sys.argv[out_idx])',
+      'payload = {',
+      '  "requirements": [{"req_id": "R1", "req_name": "Req 1"}, {"req_id": "R2", "req_name": "Req 2"}],',
+      '  "requirement_relations": [',
+      '    {"from_req_id": "R1", "to_req_id": "R2", "rel_type": "数据依赖", "subtype": "priority", "is_inferred": False},',
+      '    {"from_req_id": "R2", "to_req_id": "R1", "rel_type": "冲突关系", "subtype": "write_conflict", "is_inferred": True},',
+      '  ],',
+      '}',
+      '(stem.parent / (stem.name + ".json")).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")',
+      '(stem.parent / (stem.name + ".ttl")).write_text("# mock ttl\\n", encoding="utf-8")',
+    ].join('\n'), 'utf8')
+
+    const startActivation = vi.fn()
+    const ctx = new Context()
+    ctx.reflect.provide('workingDirectory', { get: () => workspace.root })
+    ctx.reflect.provide('skills', {
+      get: () => Promise.resolve({
+        name: 'relations-query', content: 'relations-query fixture', resourceBase: { kind: 'directory', path: skillRoot },
+      }),
+    })
+    ctx.reflect.provide('agents', { get: () => undefined })
+    ctx.reflect.provide('subagents', { on: () => () => {}, startActivation })
+    ctx.reflect.provide('tools', { schemas: () => [], restrict: () => () => {} })
+    const guard = new ModelingWorkspaceGuard(workspace.projects, { get: () => workspace.root } as never)
+    const auth = new ModelingHitlAuthorization(workspace.projects)
+    const runtime = new HarnessWorkflowRuntime(
+      ctx, workspace.projects, workspace.versions, guard, auth,
+      { repoUrl: 'http://127.0.0.1:7200', repoId: 'test011' },
+      name => builtinSkillContracts.get(name),
+      () => 4,
+    )
+    cleanup.push(() => runtime.close())
+    const queryNode = {
+      kind: 'skill', nodeId: 'query', label: 'relations-query', skillName: skillNameSchema.parse('relations-query'),
+    } as const
+    const runCheckpoint = workflowRunCheckpointSchema.parse({
+      recordSchemaVersion: 1, runId: 'run-query-test', sessionId: 'session-query', parentToolCallId: 'call-query',
+      projectId: workspace.projectId, workflowId: 'wf-3', workflowVersion: '1.0.0', status: 'running',
+      rootArgs: {}, stages: {}, dialogueTurns: [], gateResults: [], deliverables: [], updatedAt: '2026-12-13T00:00:00.000Z',
+    })
+    const outcome = await runtime.executeSkill(queryNode, {
+      run: runCheckpoint, project: workspace.projects.get(workspace.projectId),
+      stagePath: 'wf-3/query', values: { repoUrl: 'http://127.0.0.1:7200', repoId: 'test011' }, signal: workspace.signal,
+    }, () => Promise.resolve())
+
+    expect(startActivation).not.toHaveBeenCalled()
+    expect(outcome.childSessionId).toBeUndefined()
+    expect(outcome.exitCode).toBe(0)
+    expect(outcome.artifactPaths).toEqual(['output/relations.json', 'output/relations.ttl'])
+    expect(outcome.bindings).toEqual({ 'relations-json': 'output/relations.json', 'relations-ttl': 'output/relations.ttl' })
+    expect(outcome.summary).toContain('节点数：2；关系总数：2（显式 1，推理 1）')
+    expect(outcome.summary).toContain('冲突关系 / write_conflict')
+    expect((await readFile(join(workspace.root, 'output', 'relations.ttl'), 'utf8')).trim()).toBe('# mock ttl')
+    expect(summarizeRelationsReport({ repoUrl: 'http://localhost:7200', repoId: 'r' }, '{bad', ['output/relations.json']))
+      .toContain('http://localhost:7200 / r')
   })
 })

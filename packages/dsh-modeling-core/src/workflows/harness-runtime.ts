@@ -1,5 +1,5 @@
 /** Adapts the workflow engine to native Harness child Sessions and project operations. */
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -16,6 +16,7 @@ import {
 import type { GraphdbOperation, HitlScope, ProjectId, SkillIoContract, SkillName, WorkflowNode } from '@modeling/dsh-modeling-protocol'
 import { z } from 'zod'
 
+import { resolveReachableLoopbackUrl } from '../projects/loopback-url.ts'
 import { managedPath, projectError } from '../projects/path-safety.ts'
 import type { ModelingProjectService } from '../projects/project-service.ts'
 import type { ProjectVersionStore } from '../projects/version-store.ts'
@@ -32,11 +33,28 @@ type Values = WorkflowStageContext['values']
 type Skill = Extract<WorkflowNode, { kind: 'skill' }>
 type ReadOnlyTools = Pick<Context['tools'], 'schemas' | 'restrict'>
 const python = promisify(execFile)
-const pythonEnv: NodeJS.ProcessEnv = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+const pythonEnv: NodeJS.ProcessEnv = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' }
+const INFERENCE_TIMEOUT_MS = 10 * 60_000
+const QUERY_TIMEOUT_MS = 2 * 60_000
+const MAX_OUTPUT_CHARS = 64 * 1024
 const readOnlyTools = /^(?:read|view|grep|glob|search|list)(?:_|$)/
 const noDelegation = new Set(['subagent', 'subagent_fork', 'subagent_control', 'modeling_run_workflow', 'ask_user_question'])
 const shellOutcome = z.object({ kind: z.literal('foreground'), exitCode: z.int(), timedOut: z.literal(false), aborted: z.literal(false) })
 const pythonFailureSchema = z.object({ stdout: z.string().optional(), stderr: z.string().optional() })
+const relationsExportSchema = z.object({
+  requirements: z.array(z.object({
+    req_id: z.string(),
+    req_name: z.string().optional(),
+  })).default([]),
+  requirement_relations: z.array(z.object({
+    from_req_id: z.string(),
+    to_req_id: z.string(),
+    rel_type: z.string(),
+    subtype: z.string().optional(),
+    is_inferred: z.boolean().optional(),
+    evidence: z.string().optional(),
+  })).default([]),
+})
 const itemizerChunksSchema = z.object({
   chunks: z.array(z.object({
     chunk_id: z.string().min(1).optional(),
@@ -56,6 +74,96 @@ const itemizerChunksSchema = z.object({
     })).optional(),
   }).nullish(),
 })
+
+function appendRollingTail(current: string, chunk: string): string {
+  const combined = current + chunk
+  return combined.length <= MAX_OUTPUT_CHARS ? combined : combined.slice(-MAX_OUTPUT_CHARS)
+}
+
+async function runPythonStreamed(
+  args: readonly string[],
+  options: {
+    readonly cwd: string
+    readonly signal: AbortSignal
+    readonly timeoutMs: number
+    readonly onLine?: (line: string) => void
+  },
+): Promise<{ readonly stdout: string; readonly stderr: string }> {
+  options.signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timedOut = false
+    let stdout = ''
+    let stderr = ''
+    let pendingLine = ''
+    const child = spawn('python', args, {
+      cwd: options.cwd, windowsHide: true, env: pythonEnv, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const cleanup = () => {
+      clearTimeout(timer)
+      options.signal.removeEventListener('abort', onAbort)
+    }
+    const terminate = () => {
+      if (!child.killed) child.kill()
+    }
+    const onAbort = () => {
+      terminate()
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted'))
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      terminate()
+    }, options.timeoutMs)
+    options.signal.addEventListener('abort', onAbort, { once: true })
+
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout = appendRollingTail(stdout, chunk)
+      if (options.onLine === undefined) return
+      const parts = (pendingLine + chunk).split(/\r?\n/)
+      pendingLine = parts.pop() ?? ''
+      for (const line of parts) {
+        const trimmed = line.trim()
+        if (trimmed !== '') options.onLine(trimmed)
+      }
+    })
+    child.stderr.on('data', (chunk: string) => {
+      stderr = appendRollingTail(stderr, chunk)
+    })
+    child.once('error', (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    })
+    child.once('close', (code) => {
+      if (pendingLine.trim() !== '') options.onLine?.(pendingLine.trim())
+      if (settled) return
+      settled = true
+      cleanup()
+      if (options.signal.aborted) {
+        reject(options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted'))
+        return
+      }
+      if (timedOut) {
+        const detail = [stderr, stdout].filter(Boolean).join('\n').trim().slice(-1500)
+        reject(projectError('WORKFLOW_BLOCKED', 'GraphDB Python script timed out' + (detail === '' ? '' : ': ' + detail)))
+        return
+      }
+      if (code !== 0) {
+        const detail = [stderr, stdout].filter(Boolean).join('\n').trim().slice(-1500)
+        reject(projectError('WORKFLOW_BLOCKED', 'GraphDB Python script failed (exit ' + String(code) + ')'
+          + (detail === '' ? '' : ': ' + detail)))
+        return
+      }
+      resolve({ stdout, stderr })
+    })
+  })
+}
 
 function pythonDetail(error: unknown): string {
   const parsed = pythonFailureSchema.safeParse(error)
@@ -89,7 +197,7 @@ function needsParentRelationFix(data: z.infer<typeof itemizerChunksSchema>): boo
 
 function graphdbDestination(value: Pick<Scope, 'repoUrl' | 'repoId'>) {
   const url = new URL(value.repoUrl)
-  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' || !/^[a-zA-Z0-9_-]+$/.test(value.repoId)) {
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' || !/^[\p{L}\p{N}_-]+$/u.test(value.repoId)) {
     throw projectError('INVALID_INPUT', 'Invalid GraphDB base address or repository name')
   }
   return url
@@ -103,9 +211,56 @@ function featureDirectory(values: Values): string | undefined {
   return directory === '.' ? undefined : relativePathSchema.parse(directory)
 }
 
+const NON_ABOX_TTL_DIR = /(?:^|\/)(?:_staging|_old_backup|alignment_output|ontology|instances)\//i
+const NON_ABOX_REPORT_TTL = /(?:^|[._-])(?:shacl(?:[._-]|\.ttl$)|report\.ttl$)/i
+const NON_ABOX_RESERVED_TTL = /^(?:relations|requirement-ontology|requirement-shapes)\.ttl$/i
+
+/**
+ * Checks whether a workspace-relative path is a project ABox TTL candidate rather than a report or schema file.
+ * @param relative - portable workspace-relative path.
+ * @returns true when the path can be uploaded as a project ABox TTL.
+ */
+export function isAboxTtlPath(relative: string): boolean {
+  if (!relative.toLowerCase().endsWith('.ttl')) return false
+  if (NON_ABOX_TTL_DIR.test(relative)) return false
+  const file = basename(relative)
+  return !NON_ABOX_REPORT_TTL.test(file) && !NON_ABOX_RESERVED_TTL.test(file)
+}
+
+function narrowSingleAboxTtl(candidates: readonly string[], preferred?: string): string | undefined {
+  if (preferred !== undefined && candidates.includes(preferred)) return preferred
+  if (candidates.length === 1) return candidates[0]
+  if (candidates.length <= 1) return undefined
+  const directOutput = candidates.filter(path => /^output\/[^/]+\.ttl$/i.test(path))
+  return directOutput.length === 1 ? directOutput[0] : undefined
+}
+
+/**
+ * Resolves a single unambiguous ABox TTL path from fresh outputs, falling back to existing ABox TTLs on idempotent reruns.
+ * @param freshPaths - paths whose file signature changed during the stage.
+ * @param existingPaths - all matching paths currently present after the stage.
+ * @param preferred - optional explicitly requested relative TTL output path.
+ * @returns the unique ABox TTL path when unambiguous, plus the inspected candidate list.
+ */
+export function resolveAboxTtlPath(
+  freshPaths: readonly string[],
+  existingPaths: readonly string[],
+  preferred?: string,
+): { readonly path?: string; readonly candidates: readonly string[] } {
+  const fresh = [...new Set(freshPaths.filter(isAboxTtlPath))]
+  if (fresh.length > 0) {
+    const picked = narrowSingleAboxTtl(fresh, preferred)
+    return picked === undefined ? { candidates: fresh } : { path: picked, candidates: fresh }
+  }
+  const existing = [...new Set(existingPaths.filter(isAboxTtlPath))]
+  const picked = narrowSingleAboxTtl(existing, preferred)
+  return picked === undefined ? { candidates: existing } : { path: picked, candidates: existing }
+}
+
 function artifactMatches(output: string, relative: string): boolean {
   if (output === 'chunk-markdown') return relative.endsWith('.md')
-  if (output === 'abox-ttl' || output === 'relations-ttl') return relative.endsWith('.ttl')
+  if (output === 'abox-ttl') return isAboxTtlPath(relative)
+  if (output === 'relations-ttl') return relative.endsWith('.ttl')
   if (output === 'relations-json') return relative.endsWith('.json')
   if (output === 'test-cases') return /(?:test.?case|测试用例)/i.test(relative)
   if (output.includes('*')) {
@@ -122,6 +277,65 @@ function artifactBindings(contract: SkillIoContract | undefined, paths: readonly
     const first = matches[0]
     return first === undefined ? [] : [[output, matches.length === 1 ? first : matches]]
   }))
+}
+
+/**
+ * Builds a deterministic summary for the read-only GraphDB relations-query export.
+ * @param scope - queried GraphDB server and repository.
+ * @param rawJson - UTF-8 JSON text produced by query_relations.py.
+ * @param artifactPaths - workspace-relative paths written by the query.
+ * @returns concise summary with counts by relation type and key cross-requirement highlights.
+ */
+export function summarizeRelationsReport(
+  scope: Pick<Scope, 'repoUrl' | 'repoId'>,
+  rawJson: string,
+  artifactPaths: readonly string[],
+): string {
+  const header = `GraphDB 只读关系查询已完成（${scope.repoUrl} / ${scope.repoId}）。`
+  const filesLine = '产物：' + artifactPaths.join(', ')
+  let parsed: z.infer<typeof relationsExportSchema>
+  try {
+    const validated = relationsExportSchema.safeParse(JSON.parse(rawJson.replace(/^\uFEFF/, '')))
+    if (!validated.success) return [header, filesLine].join('\n')
+    parsed = validated.data
+  } catch {
+    return [header, filesLine].join('\n')
+  }
+  const relations = parsed.requirement_relations
+  let declared = 0
+  let inferred = 0
+  const byType = new Map<string, { total: number; declared: number; inferred: number }>()
+  for (const relation of relations) {
+    const isInferred = relation.is_inferred === true
+    if (isInferred) inferred++
+    else declared++
+    const bucket = byType.get(relation.rel_type) ?? { total: 0, declared: 0, inferred: 0 }
+    bucket.total++
+    if (isInferred) bucket.inferred++
+    else bucket.declared++
+    byType.set(relation.rel_type, bucket)
+  }
+  const lines = [
+    header,
+    filesLine,
+    `节点数：${String(parsed.requirements.length)}；关系总数：${String(relations.length)}（显式 ${String(declared)}，推理 ${String(inferred)}）`,
+  ]
+  if (byType.size > 0) {
+    lines.push('按类型统计：')
+    for (const [type, stats] of byType) {
+      lines.push(`- ${type}：${String(stats.total)}（显式 ${String(stats.declared)}，推理 ${String(stats.inferred)}）`)
+    }
+  }
+  const highlights = relations.filter(item => item.is_inferred === true || (item.rel_type !== '数据生产' && item.rel_type !== '数据消费'))
+  if (highlights.length > 0) {
+    lines.push('关键跨需求/推理关系（最多展示 10 条）：')
+    for (const item of highlights.slice(0, 10)) {
+      const tag = item.subtype != null && item.subtype !== '' ? `${item.rel_type} / ${item.subtype}` : item.rel_type
+      const origin = item.is_inferred === true ? '（推理）' : ''
+      lines.push(`- [${tag}]${origin} ${item.from_req_id} -> ${item.to_req_id}`)
+    }
+  }
+  return lines.join('\n')
 }
 
 function outputText(blocks: SubagentRunEndInfo['lastAssistantMessage']): string {
@@ -233,18 +447,27 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
    * @returns observed artifact files and native assistant summary.
    */
   async executeSkill(node: Skill, context: WorkflowStageContext, onChild: (id: string) => Promise<void>): Promise<WorkflowSkillResult> {
+    const metadata = this.lookup(node.skillName)
+    if (metadata?.securityLevel === 'privileged-auth') throw projectError('AUTHORIZATION_REQUIRED', 'Privileged Skills require a Host operation adapter')
+    const definition = await this.ctx.skills.get(node.skillName, { signal: context.signal })
+    if (definition === undefined) throw projectError('NOT_FOUND', 'Native Skill could not be loaded', { skillName: node.skillName })
+    const values = this.inputs(context)
+    const directory = featureDirectory(values)
+    const root = context.project.workspaceRoot
+    if (node.skillName === 'relations-query') {
+      const queried = await this.queryRelations(context)
+      const bindings = artifactBindings(metadata?.ioContract, queried.artifactPaths, directory)
+      return {
+        summary: queried.summary,
+        artifactPaths: queried.artifactPaths,
+        ...(Object.keys(bindings).length === 0 ? {} : { bindings }),
+        exitCode: 0,
+      }
+    }
     const childId = SessionId('modeling-' + randomBytes(16).toString('hex'))
     this.childOwners.set(childId, SessionId(context.run.sessionId))
     try {
-      const metadata = this.lookup(node.skillName)
-      if (metadata?.securityLevel === 'privileged-auth') throw projectError('AUTHORIZATION_REQUIRED', 'Privileged Skills require a Host operation adapter')
-      const definition = await this.ctx.skills.get(node.skillName, { signal: context.signal })
-      if (definition === undefined) throw projectError('NOT_FOUND', 'Native Skill could not be loaded', { skillName: node.skillName })
       const parent = await this.parent(context)
-      const values = this.inputs(context)
-      const directory = featureDirectory(values)
-      const root = context.project.workspaceRoot
-      const queryArtifacts = node.skillName === 'relations-query' ? await this.queryRelations(context) : []
       const preparedDslMap = node.skillName === 'requirement-dsl-alignment' ? await this.prepareDslMap(context) : undefined
       const dslMapBuilder = node.skillName === 'requirement-dsl-alignment'
         ? await this.optionalScript('requirement-analysis-pipeline', 'build_dsl_map.py', context.signal) : undefined
@@ -256,6 +479,12 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       const itemizationInput = node.skillName === 'requirement-chunk-segment' ? inputPaths.sourceDoc
         : node.skillName === 'requirement-chunk-extract' ? inputPaths.mineruMd ?? inputPaths.source : undefined
       const stageHints: string[] = []
+      if (metadata?.securityLevel === 'read-only') {
+        stageHints.push(
+          'This stage runs with read-only inspection tools only (no shell, python, or file-write tools).',
+          'Do not search the host filesystem for Python or attempt to execute scripts; inspect workspace files directly and return a concise report.',
+        )
+      }
       if (node.skillName === 'requirement-dsl-alignment') {
         if (preparedDslMap !== undefined) {
           stageHints.push('The Host deterministically prepared requirement_dsl_map.json at: ' + managedPath(root, preparedDslMap))
@@ -268,9 +497,17 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       if (node.skillName === 'requirement-to-testcase') {
         stageHints.push('Run scripts/main.py in formal mode with --source, --requirements, --dsl-map, and --alignment-result, and verify testcase/selfcheck_report.json has execution_mode="formal" and failed=[].')
       }
+      if (node.skillName === 'dsl-to-ttl') {
+        stageHints.push(
+          'Generate a single project ABox TTL under output/<project>.ttl using scripts/dsl2ttl.py.',
+          'Do not save SHACL or validation reports with a .ttl extension; write diagnostics as .txt, .md, or .json instead.',
+        )
+      }
       const before = await this.artifacts(context, metadata?.ioContract)
       const prompt = [
-        'Run the assigned native modeling Skill and use its existing scripts. Work only within the supplied project.',
+        metadata?.securityLevel === 'read-only'
+          ? 'Inspect the supplied project files using read-only tools and summarize the findings concisely.'
+          : 'Run the assigned native modeling Skill and use its existing scripts. Work only within the supplied project.',
         'Original documents, locked entries and .modeling are read-only. Do not contact GraphDB for writes or inference, request permissions, or delegate.',
         'When checking model quality, keep the original diagnostics and do not alter the validator to pass a gate.',
         'Workspace: ' + root,
@@ -281,9 +518,6 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
         ...(itemizationInput === undefined ? [] : ['Use this file as the primary input for this stage: ' + itemizationInput]),
         'Declared outputs: ' + JSON.stringify(metadata?.ioContract.outputs ?? []),
         ...stageHints,
-        ...(queryArtifacts.length === 0 ? [] : [
-          'The Host already ran the native read-only query. Review and summarize these reports: ' + queryArtifacts.join(', '),
-        ]),
         '<skill_content>\n' + definition.content + '\n</skill_content>',
       ].join('\n')
       this.children.set(childId, metadata?.securityLevel === 'read-only')
@@ -300,15 +534,29 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
         context.signal.throwIfAborted()
         if (result.stopReason !== 'completed') throw projectError('WORKFLOW_BLOCKED', 'Native child ended with ' + result.stopReason)
         const after = await this.artifacts(context, metadata?.ioContract)
-        const freshPaths = [...new Set([...queryArtifacts, ...[...after]
-          .filter(([path, signature]) => before.get(path) !== signature).map(([path]) => path)])]
+        const freshPaths = [...new Set([...after]
+          .filter(([path, signature]) => before.get(path) !== signature).map(([path]) => path))]
         if (metadata?.ioContract.outputs.some(path => path.endsWith('.json')) === true
           && metadata.ioContract.outputs.every(path => !freshPaths.some(produced => produced.endsWith('/' + path) || produced === path))) {
           throw projectError('WORKFLOW_BLOCKED', 'The Skill did not produce a fresh declared JSON artifact', { skillName: node.skillName })
         }
         const paths = [...new Set([...(preparedDslMap === undefined ? [] : [preparedDslMap]), ...freshPaths])]
-        const ttls = paths.filter(path => path.endsWith('.ttl'))
-        const ttlPath = ttls.length === 1 ? ttls[0] : undefined
+        let ttlPath: string | undefined
+        if (node.skillName === 'dsl-to-ttl') {
+          const preferred = typeof values.outputTtlPath === 'string' ? relativePathSchema.safeParse(values.outputTtlPath).data : undefined
+          const resolved = resolveAboxTtlPath(freshPaths, [...after.keys()], preferred)
+          if (resolved.path === undefined) {
+            const detail = resolved.candidates.length === 0
+              ? 'No ABox TTL file was produced under the workspace'
+              : 'Multiple candidate ABox TTL files found: ' + resolved.candidates.join(', ')
+            throw projectError('WORKFLOW_BLOCKED', detail, { skillName: node.skillName, candidates: resolved.candidates })
+          }
+          ttlPath = resolved.path
+          if (!paths.includes(ttlPath)) paths.push(ttlPath)
+        } else {
+          const ttls = paths.filter(isAboxTtlPath)
+          ttlPath = ttls.length === 1 ? ttls[0] : undefined
+        }
         const exitCode = this.exitCodes.get(childId)
         const bindings = { ...artifactBindings(metadata?.ioContract, paths, directory), ...(ttlPath === undefined ? {} : { ttlPath }) }
         return {
@@ -555,11 +803,12 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       switch (operation) {
         case 'append-abox': return this.appendAbox(scope, context)
         case 'run-inference': {
-          const destination = graphdbDestination(scope)
+          const destination = await resolveReachableLoopbackUrl(graphdbDestination(scope), context.signal)
           const script = await this.script('relation-inference', 'run_inference.py', context.signal)
           const args = [script, '--graphdb-url', destination.href, '--repo', repoId]
-          const { stdout } = await python('python', args, {
-            cwd: context.project.workspaceRoot, signal: context.signal, windowsHide: true, env: pythonEnv,
+          const { stdout } = await runPythonStreamed(args, {
+            cwd: context.project.workspaceRoot, signal: context.signal, timeoutMs: INFERENCE_TIMEOUT_MS,
+            onLine: (line) => { this.ctx.logger.info('relation-inference', { runId: context.run.runId, line }) },
           })
           return { summary: stdout.slice(-2000), artifactPaths: [], exitCode: 0 }
         }
@@ -585,7 +834,7 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
     if (snapshot?.trigger !== 'ttl-generated' || snapshot.files[relative]?.sha256 !== ttlSha256) {
       throw projectError('INVALID_WORKFLOW', 'ABox differs from its generated snapshot')
     }
-    const url = graphdbDestination(scope)
+    const url = await resolveReachableLoopbackUrl(graphdbDestination(scope), context.signal)
     url.pathname = url.pathname.replace(/\/$/, '') + '/repositories/' + encodeURIComponent(scope.repoId) + '/statements'
     const response = await globalThis.fetch(url, {
       method: 'POST', redirect: 'error', signal: context.signal, headers: { 'content-type': 'text/turtle' }, body: new Uint8Array(bytes),
@@ -596,20 +845,28 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
       recordSchemaVersion: 1, snapshotId: snapshot.snapshotId, ttlSha256, ttlPath: relative,
       repoUrl: scope.repoUrl, repoId: scope.repoId, syncedAt: new Date().toISOString(),
     }, context.signal)
+    await this.projects.run(project.projectId, context.signal, () => this.projects.save({
+      ...this.projects.get(project.projectId),
+      graphdbConfig: { repoUrl: scope.repoUrl, repoId: scope.repoId },
+    }))
     return { summary: 'ABox appended', artifactPaths: [relative], exitCode: 0 }
   }
 
-  private async queryRelations(context: WorkflowStageContext): Promise<readonly string[]> {
+  private async queryRelations(
+    context: WorkflowStageContext,
+  ): Promise<{ readonly artifactPaths: readonly string[]; readonly summary: string }> {
     const root = context.project.workspaceRoot
     const scope = this.graphdbScope(context)
+    const destination = await resolveReachableLoopbackUrl(graphdbDestination(scope), context.signal)
     const script = await this.script('relations-query', 'query_relations.py', context.signal)
     const directory = await mkdtemp(join(tmpdir(), 'modeling-query-'))
     try {
       const stem = join(directory, 'relations')
-      const args = [script, '--all', '--format', 'both', '--output', stem, '--graphdb-url', scope.repoUrl, '--repo', scope.repoId]
-      await python('python', args, { cwd: directory, signal: context.signal, windowsHide: true, env: pythonEnv })
+      const args = [script, '--all', '--format', 'both', '--output', stem, '--graphdb-url', destination.href, '--repo', scope.repoId]
+      await runPythonStreamed(args, { cwd: directory, signal: context.signal, timeoutMs: QUERY_TIMEOUT_MS })
       const files = ['relations.json', 'relations.ttl']
-      return await this.projects.run(context.run.projectId, context.signal, async (signal) => {
+      let rawJson = ''
+      const artifactPaths = await this.projects.run(context.run.projectId, context.signal, async (signal) => {
         const output: string[] = []
         for (const file of files) {
           const path = 'output/' + file
@@ -617,12 +874,14 @@ export class HarnessWorkflowRuntime implements WorkflowRuntime {
             throw projectError('ORIGINAL_BASELINE_IMMUTABLE', 'Cannot write a report over a read-only baseline')
           }
           const data = await readFile(join(directory, file), { signal })
+          if (file === 'relations.json') rawJson = data.toString('utf8')
           signal.throwIfAborted()
           await writeFileAtomic(managedPath(root, path), data, privateWrite)
           output.push(path)
         }
         return output
       })
+      return { artifactPaths, summary: summarizeRelationsReport(scope, rawJson, artifactPaths) }
     } finally {
       await rm(directory, { recursive: true, force: true })
     }

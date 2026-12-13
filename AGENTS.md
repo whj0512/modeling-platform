@@ -18,7 +18,11 @@
   - `Phase 3`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase3_场景提示词模板与手动斜杠触发.md`
   - `Phase 4`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase4_工作流引擎与HITL对话协作卡片.md`
   - `Phase 5`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase5_工作流可视化编排画布与嵌套再编排.md`
-  - `Phase 6`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase6_产物可视化工作台与双端终验.md`
+  - `Phase 6（总纲）`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase6_产物可视化工作台与双端终验.md`
+    - `Phase 6A`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase6A_Node端DSL双向转换与本体图谱服务端.md`
+    - `Phase 6B`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase6B_DSL与Flow双视图双向编辑器.md`
+    - `Phase 6C`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase6C_AntV_G6_GraphDB关系展示图谱.md`
+    - `Phase 6D`：`G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/phases/Phase6D_JSON语义视图_RTM与Diff工作台_拓展与双端终验.md`
 - **技术方案与插槽参考**：
   - `G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/方案1_DeepSeek-Harness实现方案.md`
   - `G:/BaiduSyncdisk/学习/基于Deepseek-Harness的智能建模平台/DeepSeek Harness 架构与界面插槽.md`
@@ -72,7 +76,7 @@
 - **INV-09（门禁两层分工）**：MUST NOT 在平台引擎重写 DSL 语法解析（Grammar Checker）、对齐算法或 Turtle/SHACL 校验脚本。领域校验全部由 Skill 内部已有脚本完成并产出结构化 JSON / 退出码；平台 `gate` 节点仅做确定性文件读取与安全无 `eval` 布尔表达式路由。工作流编排仅做可视化画布，MUST NOT 实现对话驱动编排、上下文亲和组或推荐大模型画像。
 
 ### 可视化与项目版本管理边界
-- **INV-10（复用既有 DSL 可视化）**：`Environment.dsl`、`ExternalScenarios/*.dsl`、`Statecharts/*.dsl`、`DialogMaps/*.dsl` 复用既有系统已实现的渲染组件，MUST NOT 重造四类 DSL 图形渲染细则；重点做好 `ctx.documentPreviews` 桥接、工具栏 Diff 衔接、选区回传对话及 `*.json` 语义可视化与跨文件聚合 Tab（RTM / 事实与推理图谱 / Diff）。图谱中原文事实（`is_inferred = false`）MUST 画实线、推理结论（`is_inferred = true`）MUST 画虚线。
+- **INV-10（主区建模工作台、DSL 只读可视化与 GraphDB G6 图谱规范）**：从左栏工作区处（`sidebar.panellist` `id: 'modeling.workbench'` + `sidebar.workspaces.session.row.action`/`menu.item`）打开覆盖主内容页的当前工作区**建模工作台**（`main` `key: 'modeling.workbench'`），集中聚合工作区各功能目录下的 **`requirements.json`** 与 **`requirement_dsl_map.json`** 展示全部需求及其关联 DSL 制品，并在工作台内直接切换查看从 GraphDB 查询的 AntV G6 5.x 可拖拽关系展示图谱；四类 DSL（工作台内嵌及右侧文档栏 `@modeling/preview-dsl` 共用组件）提供 **CodeMirror 6 文本编辑 + 历史 Diff + 只读可视化模型查看**（`@antv/x6@3.x` + `@antv/x6-react-shape@3.x` 完全复用参考仓 `components/nodes` 四维度节点与样式，严守 React 18 锁定且零 `antd`，无画布编辑与 Flow→DSL 逆向写回）；不编写专门的单文件 `*.json`、`*.ttl`、`*.xlsx` 预览组件（均直接复用基座原生处理，且 TTL 生成阶段不展示关系图谱）；仅在 ABox TTL 成功上传至 GraphDB 后，由工作台图谱 Tab（及可选右栏 `@modeling/tab-graph`）经 Node.js 只读 GraphDB SPARQL 查询并渲染 AntV G6 5.x 关系图谱（原文事实 `origin = explicit` MUST 画实线、推理结论 `origin = inferred` MUST 画虚线）；所有 Node.js DSL→RBG 解析、工作台聚合与只读 GraphDB 查询均集成在 `dsh-modeling-core`（不依赖外部 Python FastAPI，亦不得替代 `INV-09` 的 Skill 严格门禁）。
 - **INV-11（零 Git 版本管理与原文硬保护）**：
   - 项目版本管理 MUST NOT 引入 Git 库或调用 `git` 子进程；统一使用 `<project_root>/.modeling/`（`baselines/`、`objects/<sha256>` 内容寻址去重池、`snapshots/<snapshotId>.json`、`staging/`）配合 `@deepseek-ai/dsh-atomic-write`（`writeFileAtomic`）实现自动快照、跨快照 Diff 与安全回滚；
   - 工作区根目录 MUST 始终保持与既有 16 项建模 Skill 100% 兼容的平铺结构；
@@ -137,7 +141,7 @@ modeling-platform/
 | storageDomain | `modeling_<snake>`；表名 `snake_case`（MUST 匹配 Harness `UNIT_NAME_RE = /^[a-z][a-z0-9_]*$/`） | `modeling_workflow_runs` / `skill_meta` |
 | 记录字段 | camelCase；每条持久化记录 MUST 带 `recordSchemaVersion: 1` | `parentToolCallId` |
 | Slot `id`/`key`（list/main） | `modeling.<kebab>` | `modeling.skills`、`modeling.scenario-slot-bar` |
-| 文档预览 / 右栏 Tab | `@modeling/preview-<kebab>`、`@modeling/tab-<kebab>`（**定型后不得更改**） | `@modeling/tab-rtm` |
+| 文档预览 / 右栏 Tab | `@modeling/preview-<kebab>`、`@modeling/tab-<kebab>`（**定型后不得更改**） | `@modeling/tab-graph`、`@modeling/tab-diff` |
 | 资源 URI | `dsh-resource://modeling/<kind>/...`（**定型后保持稳定**） | `dsh-resource://modeling/workflow-run/<runId>` |
 | 错误码 | 常量键 `UPPER_SNAKE`，wire 值 `modeling/<kebab-case>`，集中于 `MODELING_ERROR_CODES` | `ORIGINAL_BASELINE_IMMUTABLE` → `'modeling/original-baseline-immutable'` |
 | 物理 Skill 名 | MUST 匹配 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`，旧名仅存 `legacyId` | `requirement-externalscenario` |

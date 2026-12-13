@@ -64,6 +64,7 @@ export const modelingProjectRecordSchema = z.strictObject({
   latestSnapshotId: snapshotIdSchema.optional(),
   graphdbConfig: graphdbConfigSchema.optional(),
   graphdbSyncRecord: graphdbSyncRecordSchema.optional(),
+  domainPackId: z.string().min(1).optional(),
 }).readonly()
 /** Persisted project workspace state. */
 export type ModelingProjectRecord = z.infer<typeof modelingProjectRecordSchema>

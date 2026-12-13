@@ -3,14 +3,22 @@ import { z } from 'zod'
 
 import { auditRecordSchema } from './audit.ts'
 import { identifierSchema, jsonObjectSchema, resultSchema } from './common.ts'
+import { domainPackSelectionSchema } from './domain-packs.ts'
+import { dslSaveFileRequestSchema, dslSaveFileResponseSchema, dslToGraphRequestSchema, dslToGraphResponseSchema } from './dsl-graph.ts'
 import { baselineIdSchema, projectIdSchema, runIdSchema, snapshotIdSchema, workflowIdSchema } from './identities.ts'
 import { graphdbConfigSchema, graphdbSyncStatusSchema, modelingProjectRecordSchema, projectBaselineSchema, projectSnapshotManifestSchema, relativePathSchema, snapshotDiffResultSchema, snapshotScopeSchema, snapshotTriggerSchema } from './projects.ts'
+import {
+  g6GraphResponseSchema, graphdbCreateRepositoryRequestSchema, graphdbCreateRepositoryResponseSchema,
+  graphdbG6QuerySchema, graphdbListRepositoriesRequestSchema, graphdbListRepositoriesResponseSchema,
+} from './ontology-graph.ts'
+import { modelingResourcePayloadSchema } from './resources.ts'
 import { skillDetailSchema, skillRelationGraphSchema } from './skill-views.ts'
 import {
   skillDeleteTargetSchema, skillFolderNameSchema, skillFolderRecordSchema, skillImportPreviewSchema, skillMetaRecordSchema,
   skillNameSchema, skillRelationSchema, skillTreeSnapshotSchema,
 } from './skills.ts'
 import { promptTemplateSpecSchema, templateAutoContextSchema, templateCompileDraftSchema, templateFileSchema, templateWorkspaceRequestSchema } from './templates.ts'
+import { artifactDiffSelectionSchema, artifactDiffSnapshotSchema, projectGraphSnapshotSchema, workspaceWorkbenchSnapshotSchema } from './workbench.ts'
 import { hitlScopeSchema, sessionPendingHitlSchema, workflowDefinitionSchema, workflowDiagnosticSchema, workflowRecordSchema, workflowReleaseRequestSchema, workflowRunCheckpointSchema, workflowStatusSchema } from './workflows.ts'
 
 function endpoint<Request extends z.ZodType, Response extends z.ZodType>(request: Request, response: Response) {
@@ -29,9 +37,6 @@ const prompt = z.strictObject({ prompt: z.string(), warnings: z.array(z.string()
 const diff = z.strictObject({
   projectId: projectIdSchema, leftId: snapshotIdSchema, rightId: snapshotIdSchema, relPath: relativePathSchema.optional(),
   relPathPrefix: relativePathSchema.optional(),
-}).readonly()
-const resourceDiff = z.strictObject({
-  projectId: projectIdSchema, left: relativePathSchema, right: relativePathSchema, mode: z.enum(['chunks', 'text']),
 }).readonly()
 
 /** Unary endpoints owned by modeling. */
@@ -100,8 +105,16 @@ export const MODELING_RPC_ENDPOINTS = {
   'modeling.projects.getGraphdbSyncStatus': endpoint(project, graphdbSyncStatusSchema),
   'modeling.projects.listAuditRecords': endpoint(project.unwrap().extend({ limit: z.int().positive().optional() }).readonly(), z.array(auditRecordSchema).readonly()),
   'modeling.artifacts.getRtmSnapshot': endpoint(project.unwrap().extend({ feature: relativePathSchema.optional() }).readonly(), jsonObjectSchema),
-  'modeling.artifacts.getProjectGraphSnapshot': endpoint(project, jsonObjectSchema),
-  'modeling.artifacts.getDiffSnapshot': endpoint(resourceDiff, jsonObjectSchema),
+  'modeling.artifacts.getWorkbenchSnapshot': endpoint(project, workspaceWorkbenchSnapshotSchema),
+  'modeling.artifacts.getProjectGraphSnapshot': endpoint(project, projectGraphSnapshotSchema),
+  'modeling.artifacts.getDiffSnapshot': endpoint(artifactDiffSelectionSchema, artifactDiffSnapshotSchema),
+  'modeling.dsl.toGraph': endpoint(dslToGraphRequestSchema, dslToGraphResponseSchema),
+  'modeling.dsl.saveFile': endpoint(dslSaveFileRequestSchema, dslSaveFileResponseSchema),
+  'modeling.graph.queryGraphdb': endpoint(graphdbG6QuerySchema, g6GraphResponseSchema),
+  'modeling.graph.listRepositories': endpoint(graphdbListRepositoriesRequestSchema, graphdbListRepositoriesResponseSchema),
+  'modeling.graph.createRepository': endpoint(graphdbCreateRepositoryRequestSchema, graphdbCreateRepositoryResponseSchema),
+  'modeling.domainPacks.list': endpoint(project, domainPackSelectionSchema),
+  'modeling.domainPacks.select': endpoint(project.unwrap().extend({ packId: identifierSchema.nullable() }).readonly(), domainPackSelectionSchema),
 } as const
 
 type EndpointRegistry = typeof MODELING_RPC_ENDPOINTS
@@ -119,7 +132,7 @@ export const heartbeatSchema = z.strictObject({ count: z.int().nonnegative() }).
 export const MODELING_STREAM_ROUTES = {
   '/api/modeling/stream/heartbeat': resultSchema(heartbeatSchema),
   '/api/modeling/stream/skills': resultSchema(skillTreeSnapshotSchema),
-  '/api/modeling/stream/resource': resultSchema(z.union([workflowRunCheckpointSchema, jsonObjectSchema])),
+  '/api/modeling/stream/resource': resultSchema(modelingResourcePayloadSchema),
   '/api/modeling/stream/hitl': resultSchema(z.array(sessionPendingHitlSchema).readonly()),
 } as const
 

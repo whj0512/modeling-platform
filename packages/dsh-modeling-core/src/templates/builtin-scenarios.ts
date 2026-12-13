@@ -148,6 +148,7 @@ export const builtinScenarios: readonly PromptTemplateSpec[] = Object.freeze([
     targetId: 'relations-query', autoContextBindings: graphContext,
     userSlots: [
       { key: 'featureName', label: '功能名', type: 'text', required: false },
+      { key: 'repoUrl', label: 'GraphDB 地址', type: 'text', required: false },
       { key: 'repoId', label: '仓库 ID', type: 'text', required: false },
     ],
     promptBodyTemplate: '查询指定仓库中与所选功能有关的已有关系；未限定功能时查询项目已有关系。',

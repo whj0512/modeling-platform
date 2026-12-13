@@ -21,6 +21,8 @@ export const skillErrorKeys = {
   [MODELING_ERROR_CODES.MISSING_AUTH_GATE]: 'errorGeneric',
   [MODELING_ERROR_CODES.INVALID_WORKFLOW]: 'errorGeneric',
   [MODELING_ERROR_CODES.WORKFLOW_BLOCKED]: 'errorGeneric',
+  [MODELING_ERROR_CODES.ENVIRONMENT_DSL_REQUIRED]: 'errorInput',
+  [MODELING_ERROR_CODES.GRAPHDB_UNAVAILABLE]: 'errorGeneric',
 } as const satisfies Readonly<Record<ModelingFailure['code'], string>>
 
 /** A localized operation failure label. */

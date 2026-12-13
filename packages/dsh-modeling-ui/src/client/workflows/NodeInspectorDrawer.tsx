@@ -4,7 +4,9 @@ import type { GateEvaluationRule, GraphdbOperation, SkillIoContract, WorkflowDef
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 
+import { DEFAULT_GRAPHDB_URL, GraphdbDestinationPicker } from '../graphdb/GraphdbDestinationPicker.tsx'
 import { AlertIcon, ChevronIcon } from '../skills/SkillIcons.tsx'
+import type { ModelingClientTransport } from '../transport/client.ts'
 import type { Locale } from '../workflow-copy.ts'
 import { edgeCompatibility, edgeId } from './graph.ts'
 
@@ -21,6 +23,8 @@ type InspectorProps = {
   readonly onContract: (contract: SkillIoContract) => void
   readonly onConnect: (from: string, to: string) => void
   readonly onRemove: () => void
+  readonly transport?: ModelingClientTransport
+  readonly pluginSignal?: AbortSignal
 }
 type FieldProps = { readonly label: string; readonly value: string; readonly onChange: (value: string) => void }
 
@@ -152,13 +156,19 @@ function operations(label: string, value: readonly GraphdbOperation[], set: (nex
     {operation}</label>)}</fieldset>
 }
 
-function hitlFields(node: Extract<WorkflowNode, { kind: 'hitl' }>, t: Locale, set: InspectorProps['onNode']) {
+function hitlFields(
+  node: Extract<WorkflowNode, { kind: 'hitl' }>,
+  t: Locale,
+  set: InspectorProps['onNode'],
+  transport?: ModelingClientTransport,
+  pluginSignal?: AbortSignal,
+) {
   const request = node.request
   return <>
     <label>{t('studioKind')}<select value={request.kind} onChange={(event) => {
       if (event.target.value === 'confirm') set({ ...node, request: { kind: 'confirm', summary: node.label } })
       else set({ ...node, useProjectGraphdb: true, request: { kind: 'graphdb-auth', scope: {
-        repoUrl: 'http://localhost:7200', repoId: 'requirement', allowedOps: ['append-abox'],
+        repoUrl: DEFAULT_GRAPHDB_URL, repoId: 'requirement', allowedOps: ['append-abox'],
         forbiddenOps: ['clear-repo', 'overwrite-schema', 'run-inference'],
       } } })
     }}><option value="confirm">{t('studioConfirm')}</option><option value="graphdb-auth">{t('studioAuthorize')}</option></select></label>
@@ -171,14 +181,28 @@ function hitlFields(node: Extract<WorkflowNode, { kind: 'hitl' }>, t: Locale, se
     </> : <>
       <label className="modeling-studio-check"><input type="checkbox" checked={node.useProjectGraphdb === true}
         onChange={(event) => { set({ ...node, useProjectGraphdb: event.target.checked }) }} />{t('studioProjectRepo')}</label>
-      {node.useProjectGraphdb !== true && <>
+      {node.useProjectGraphdb !== true && (transport !== undefined ? (
+        <GraphdbDestinationPicker
+          repoUrl={request.scope.repoUrl}
+          repoId={request.scope.repoId}
+          transport={transport}
+          t={t}
+          {...(pluginSignal === undefined ? {} : { pluginSignal })}
+          onRepoUrlChange={(repoUrl) => {
+            set({ ...node, request: { ...request, scope: { ...request.scope, repoUrl } } })
+          }}
+          onRepoIdChange={(repoId) => {
+            set({ ...node, request: { ...request, scope: { ...request.scope, repoId } } })
+          }}
+        />
+      ) : <>
         <TextField label={t('studioUrl')} value={request.scope.repoUrl} onChange={(repoUrl) => {
           set({ ...node, request: { ...request, scope: { ...request.scope, repoUrl } } })
         }} />
         <TextField label={t('studioRepo')} value={request.scope.repoId} onChange={(repoId) => {
           set({ ...node, request: { ...request, scope: { ...request.scope, repoId } } })
         }} />
-      </>}
+      </>)}
       {operations(t('studioAllowed'), request.scope.allowedOps, (allowedOps) => {
         const forbiddenOps = request.scope.forbiddenOps.filter(op => !allowedOps.includes(op))
         set({ ...node, request: { ...request, scope: { ...request.scope, allowedOps, forbiddenOps } } })
@@ -233,7 +257,7 @@ function stageFields(node: WorkflowNode, props: InspectorProps & { readonly late
       {ruleForm(node.until, evaluators, t, (until) => { set({ ...node, until }) })}
     </>
     case 'gate': return ruleForm(node.rule, evaluators, t, (rule) => { set({ ...node, rule }) })
-    case 'hitl': return hitlFields(node, t, set)
+    case 'hitl': return hitlFields(node, t, set, props.transport, props.pluginSignal)
     case 'merge': return nodeSelect(t('studioBatch'), node.batchNodeId, graph.nodes.filter(entry => entry.kind === 'foreach'), t,
       (batchNodeId) => { set({ ...node, batchNodeId }) })
   }

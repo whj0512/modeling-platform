@@ -1,9 +1,10 @@
 /** Owns in-memory, single-use GraphDB grants and durable Root Session audit decisions. */
 import { createHash, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { auditIdSchema, jsonValueSchema } from '@modeling/dsh-modeling-protocol'
+import { auditIdSchema, graphdbRepoIdSchema, jsonValueSchema } from '@modeling/dsh-modeling-protocol'
 import type { AuthorizationScopeTokenPayload, GraphdbOperation, HitlScope, ModelingRpcRequest, RunId, WorkflowRunCheckpoint } from '@modeling/dsh-modeling-protocol'
 
+import { normalizeGraphdbBaseUrl } from '../ontology-graph/graphdb-admin-service.ts'
 import { projectError } from '../projects/path-safety.ts'
 import type { ModelingProjectService } from '../projects/project-service.ts'
 
@@ -23,17 +24,38 @@ export class ModelingHitlAuthorization {
   constructor(private readonly projects: Pick<ModelingProjectService, 'appendAudit'>, private readonly ttlMs = 300_000) {}
 
   /**
-   * Audits a Root Session decision against the exact durable pending request.
+   * Audits a Root Session decision against the durable pending request and returns the effective scope.
    * @param run - current suspended run.
    * @param decision - decision provided by its authenticated composer.
+   * @returns the audited scope (with any user-confirmed GraphDB destination).
    */
-  async record(run: WorkflowRunCheckpoint, decision: Decision): Promise<void> {
+  async record(run: WorkflowRunCheckpoint, decision: Decision): Promise<HitlScope> {
     const request = run.pendingHitl
     if (request === undefined || decision.gateId !== request.gateId) throw projectError('CONFLICT', 'Human decision is no longer pending')
-    if (decision.decision === 'approved' && request.kind === 'graphdb-auth' && !isDeepStrictEqual(decision.confirmedScope, request.scopeDetail)) {
-      throw projectError('AUTHORIZATION_REQUIRED', 'Confirm the exact GraphDB operation and destination displayed in the composer')
+    let scope = request.scopeDetail
+    let requestedDestination: { readonly repoUrl: string; readonly repoId: string } | undefined
+    if (decision.decision === 'approved' && request.scopeDetail.kind === 'graphdb-auth') {
+      const requested = request.scopeDetail.scope
+      const confirmed = decision.confirmedScope
+      if (confirmed?.kind !== 'graphdb-auth'
+        || !isDeepStrictEqual(confirmed.scope.allowedOps, requested.allowedOps)
+        || !isDeepStrictEqual(confirmed.scope.forbiddenOps, requested.forbiddenOps)) {
+        throw projectError('AUTHORIZATION_REQUIRED', 'Confirm the exact GraphDB operation scope displayed in the composer')
+      }
+      const parsedUrl = normalizeGraphdbBaseUrl(confirmed.scope.repoUrl)
+      const normalizedUrl = parsedUrl.origin + (parsedUrl.pathname === '/' ? '' : parsedUrl.pathname.replace(/\/+$/, ''))
+      const parsedRepoId = graphdbRepoIdSchema.safeParse(confirmed.scope.repoId.trim())
+      if (!parsedRepoId.success) {
+        throw projectError('INVALID_INPUT', 'Provide a valid GraphDB repository ID')
+      }
+      scope = {
+        kind: 'graphdb-auth',
+        scope: { ...requested, repoUrl: normalizedUrl, repoId: parsedRepoId.data },
+      }
+      if (normalizedUrl !== requested.repoUrl || parsedRepoId.data !== requested.repoId) {
+        requestedDestination = { repoUrl: requested.repoUrl, repoId: requested.repoId }
+      }
     }
-    const scope = request.scopeDetail
     const id = auditIdSchema.parse('audit-' + createHash('sha256').update(run.runId + ':' + request.gateId).digest('hex'))
     await this.projects.appendAudit({
       projectId: run.projectId, sessionId: run.sessionId, runId: run.runId,
@@ -43,9 +65,11 @@ export class ModelingHitlAuthorization {
       decision: decision.decision,
       details: {
         gateId: request.gateId, stagePath: request.stagePath, scopeDetail: jsonValueSchema.parse(scope),
+        ...(requestedDestination === undefined ? {} : { requestedDestination }),
         ...(decision.note === undefined ? {} : { note: decision.note }),
       },
     }, id)
+    return scope
   }
 
   /**

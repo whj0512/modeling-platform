@@ -8,8 +8,10 @@ import { z } from 'zod'
 import { isMissing, managedPath, pathKey } from '../projects/path-safety.ts'
 import { activeFiles, fileStatus, readDirectory } from '../projects/workspace-files.ts'
 
-const chunksIndex = z.object({
+/** Read model of the native itemizer index shared by the workspace projections. */
+export const itemizerChunksIndexSchema = z.object({
   chunks: z.array(z.object({
+    chunk_id: z.string().optional(),
     chunk_type: z.string(),
     title: z.string().trim().min(1),
     canonical_function_name: z.string().trim().min(1).nullish(),
@@ -39,7 +41,7 @@ export async function readChunks(root: string, signal: AbortSignal) {
     const path = managedPath(root, 'chunks.json')
     if (!(await fileStatus(path))?.isFile()) return { chunksStatus: 'missing' } as const
     const text = await readFile(path, { encoding: 'utf8', signal })
-    const parsed = chunksIndex.safeParse(JSON.parse(text.replace(/^\uFEFF/, '')))
+    const parsed = itemizerChunksIndexSchema.safeParse(JSON.parse(text.replace(/^\uFEFF/, '')))
     return parsed.success ? { chunksStatus: 'ready', chunks: parsed.data.chunks } as const : { chunksStatus: 'invalid' } as const
   } catch (error) {
     if (error instanceof SyntaxError) return { chunksStatus: 'invalid' } as const
@@ -81,7 +83,7 @@ function onlyPath(files: readonly TemplateFile[], matches: (file: TemplateFile) 
  * @param chunk - validated itemizer chunk.
  * @returns the portable entry path when declared.
  */
-export function itemizerEntryPath(chunk: z.infer<typeof chunksIndex>['chunks'][number]): string | undefined {
+export function itemizerEntryPath(chunk: z.infer<typeof itemizerChunksIndexSchema>['chunks'][number]): string | undefined {
   if (chunk.source_relative_path != null) return chunk.source_relative_path
   // Older indexes retain the original itemizer tree without the enriched relative path.
   const sanitize = (value: string) => value.replaceAll('/', '／').replaceAll('\\', '＼').replace(/[:*?"<>|]/g, ' ').trim().replace(/\.+$/, '')

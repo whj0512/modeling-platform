@@ -21,6 +21,8 @@ export const MODELING_ERROR_CODES = {
   MISSING_AUTH_GATE: 'modeling/missing-auth-gate',
   INVALID_WORKFLOW: 'modeling/invalid-workflow',
   WORKFLOW_BLOCKED: 'modeling/workflow-blocked',
+  ENVIRONMENT_DSL_REQUIRED: 'modeling/environment-dsl-required',
+  GRAPHDB_UNAVAILABLE: 'modeling/graphdb-unavailable',
 } as const
 
 /** Validates codes emitted across the modeling transport boundary. */

@@ -6,12 +6,14 @@ import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { auditIdSchema, projectIdSchema } from '@modeling/dsh-modeling-protocol'
 import type { AuditRecord, GraphdbSyncRecord, GraphdbSyncStatus, ModelingProjectRecord, ProjectId } from '@modeling/dsh-modeling-protocol'
 
+import { sameGraphdbRepoUrl } from './loopback-url.ts'
 import { assertActivePath, pathKey, projectError, workspaceRootPath } from './path-safety.ts'
 import { below } from './workspace-files.ts'
 
 /** Bound storage operations with one write owner for each project. */
 export class ModelingProjectService {
   private readonly pending = new Map<ProjectId, Promise<void>>()
+  private readonly changes = new Map<ProjectId, Set<() => void>>()
   private readonly lifetime = new AbortController()
 
   /**
@@ -53,6 +55,7 @@ export class ModelingProjectService {
    */
   async close(): Promise<void> {
     this.lifetime.abort()
+    this.changes.clear()
     await Promise.all(this.pending.values())
   }
 
@@ -121,6 +124,23 @@ export class ModelingProjectService {
    */
   async save(project: ModelingProjectRecord): Promise<void> {
     await this.projects.put(project.projectId, project)
+    for (const listener of this.changes.get(project.projectId) ?? []) listener()
+  }
+
+  /**
+   * Observes changes after a project record is committed.
+   * @param projectId - project whose record can change.
+   * @param listener - synchronous notification consumer.
+   * @returns idempotent listener cleanup.
+   */
+  subscribe(projectId: ProjectId, listener: () => void): () => void {
+    const listeners = this.changes.get(projectId) ?? new Set<() => void>()
+    this.changes.set(projectId, listeners)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0 && this.changes.get(projectId) === listeners) this.changes.delete(projectId)
+    }
   }
 
   /**
@@ -144,7 +164,7 @@ export class ModelingProjectService {
     if (syncRecord === undefined) return { status: 'never-synced' }
     const destination = project.graphdbConfig ?? syncRecord
     const current = syncRecord.snapshotId === project.latestSnapshotId && syncRecord.ttlSha256 === ttlSha256
-      && syncRecord.repoUrl === destination.repoUrl && syncRecord.repoId === destination.repoId
+      && sameGraphdbRepoUrl(syncRecord.repoUrl, destination.repoUrl) && syncRecord.repoId === destination.repoId
     return { status: current ? 'synced' : 'stale', syncRecord }
   }
 

@@ -377,21 +377,28 @@ export class ModelingWorkflowEngine {
       await state.task
       const live = this.get(run.runId)
       if (live.pendingHitl?.gateId !== pending.gateId) throw projectError('CONFLICT', 'Human decision is no longer pending')
-      await this.authorization.record(live, decision)
+      const approvedScope = await this.authorization.record(live, decision)
       audited = true
       const route = decision.decision === 'approved' ? 'approve' : 'reject'
-      if (pending.scopeDetail.kind === 'graphdb-auth' && route === 'approve') {
-        for (const [operation, token] of this.authorization.issueScopeToken(run.runId, pending.scopeDetail.scope)) {
-          state.tokens.set(operation, { token, scope: pending.scopeDetail.scope })
+      if (approvedScope.kind === 'graphdb-auth' && route === 'approve') {
+        for (const [operation, token] of this.authorization.issueScopeToken(run.runId, approvedScope.scope)) {
+          state.tokens.set(operation, { token, scope: approvedScope.scope })
         }
       }
+      const bindings = approvedScope.kind === 'graphdb-auth' && route === 'approve'
+        ? { repoUrl: approvedScope.scope.repoUrl, repoId: approvedScope.scope.repoId }
+        : undefined
       await this.write(state, (current) => {
         if (current.pendingHitl?.gateId !== pending.gateId) throw projectError('CONFLICT', 'Human decision is no longer pending')
         const stage = current.stages[pending.stagePath]
         return copyCheckpoint(current, { status: 'running', stages: {
           ...current.stages, [pending.stagePath]: {
             status: 'pending', attempts: stage?.attempts ?? 1,
-            details: { route, ...(decision.note === undefined ? {} : { note: decision.note }) },
+            details: {
+              route,
+              ...(bindings === undefined ? {} : { bindings }),
+              ...(decision.note === undefined ? {} : { note: decision.note }),
+            },
           },
         } })
       })
@@ -734,7 +741,8 @@ export class ModelingWorkflowEngine {
   }
 
   private async hitl(state: ActiveRun, node: NodeOf<'hitl'>, context: WorkflowStageContext): Promise<StageResult> {
-    const route = context.run.stages[context.stagePath]?.details?.route
+    const stageDetails = context.run.stages[context.stagePath]?.details
+    const route = stageDetails?.route
     if (route === 'approve') {
       if (node.lockItemization === true) {
         const locked = await this.runtime.lockItemization(context)
@@ -742,7 +750,8 @@ export class ModelingWorkflowEngine {
           await this.dialogue(state, context.stagePath, node.label, 'deliver', 'Locked itemization baseline', locked)
         }
       }
-      return { status: 'succeeded', details: { route } }
+      const bindings = stageDetails?.bindings
+      return { status: 'succeeded', details: { route, ...(bindings === undefined ? {} : { bindings }) } }
     }
     if (route === 'reject') return { status: 'blocked', details: { route } }
     const scopeDetail = node.useProjectGraphdb === true && node.request.kind === 'graphdb-auth'

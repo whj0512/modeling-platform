@@ -134,9 +134,30 @@ function withItemizationTemplate({ definition }: WorkflowTemplateBundle): Workfl
   }
 }
 
+function withOntologyTemplate({ definition }: WorkflowTemplateBundle): WorkflowTemplateBundle {
+  return {
+    definition,
+    template: promptTemplateSpecSchema.parse({
+      recordSchemaVersion: 1, source: 'workflow', templateId: definition.workflowId, slashName: definition.workflowId,
+      label: definition.label, aliases: ['本体', '图谱', 'graphdb', 'ontology'], targetKind: 'workflow', targetId: definition.workflowId,
+      autoContextBindings: ['workspace-root', 'graphdb-config'],
+      userSlots: [
+        { key: 'repoUrl', label: 'GraphDB 地址', type: 'text', required: true },
+        { key: 'repoId', label: '仓库 ID', type: 'text', required: true },
+      ],
+      immutableGuardrails: [
+        '已锁定的原文与平台版本目录保持只读。高危操作需要在根会话中显式授权。',
+        '上传 ABox 与执行本体推理前，均须在根会话审批面板确认目标 GraphDB 服务地址、仓库与操作范围。',
+      ],
+      expectedArtifacts: definition.exposedContract.outputs,
+      promptBodyTemplate: '运行' + definition.label + '。将项目已验证的 DSL 转换为 ABox TTL，并按根会话显式授权写入指定 GraphDB 仓库、执行推理与只读查询。',
+    }),
+  }
+}
+
 /** Built-in immutable releases in dependency order. */
 export const builtinWorkflows: readonly WorkflowTemplateBundle[] = [
-  withItemizationTemplate(itemization), feature, ontology, withItemizationTemplate(overview),
+  withItemizationTemplate(itemization), feature, withOntologyTemplate(ontology), withItemizationTemplate(overview),
 ]
 
 /** Operation-scoped WF-3 releases targeted by the existing explicit-authorization templates. */

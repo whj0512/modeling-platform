@@ -147,7 +147,7 @@ function renderPrompt(template: PromptTemplateSpec, values: Readonly<Record<stri
   if (destination?.success === false) throw projectError('INVALID_INPUT', 'Provide a valid GraphDB URL and repository ID')
   if (destination?.data !== undefined) {
     const url = new URL(destination.data.repoUrl)
-    if (url.username || url.password || !/^[^\s/#?]+$/u.test(destination.data.repoId)) {
+    if (url.username || url.password || url.search || url.hash || !/^[\p{L}\p{N}_-]+$/u.test(destination.data.repoId)) {
       throw projectError('INVALID_INPUT', 'GraphDB destination must contain a repository ID and a URL without credentials')
     }
   }

@@ -63,10 +63,20 @@ describe('Phase 3 template compilation', () => {
 
   afterEach(async () => { await fixture.cleanup() })
 
-  it('prepares both itemization workflow inputs and enforces each file format independently', async () => {
-    for (const { template } of builtinWorkflows) {
+  it('prepares itemization and ontology workflow inputs and enforces slot constraints independently', async () => {
+    for (const { definition, template } of builtinWorkflows) {
       if (template === undefined) continue
       await service.publishWorkflowTemplate(template)
+      if (definition.workflowId === 'wf-3') {
+        const compiled = await service.compileAndPreparePrompt({
+          templateId: 'wf-3', workspaceRoot: fixture.root,
+          slots: { repoUrl: 'http://10.0.0.5:7200', repoId: 'custom_repo' },
+        }, true, fixture.signal)
+        expect(compiled.prompt).toContain('"workflowId": "wf-3"')
+        expect(compiled.prompt).toContain('"repoUrl": "http://10.0.0.5:7200"')
+        expect(compiled.prompt).toContain('"repoId": "custom_repo"')
+        continue
+      }
       const draft = { templateId: template.templateId, workspaceRoot: fixture.root, slots: {
         sourceDoc: 'requirements.pdf', mineruMd: 'mineru.md',
       } }

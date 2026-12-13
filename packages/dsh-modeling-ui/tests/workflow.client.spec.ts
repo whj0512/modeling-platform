@@ -55,16 +55,28 @@ describe('Phase 4 workflow UI', () => {
         },
       },
     })
-    const call = vi.fn(() => Promise.reject(new Error('Fixture rejected request')))
+    const call = vi.fn((_path: string, method: string) => {
+      if (method === 'modeling.graph.listRepositories') {
+        return Promise.resolve({
+          ok: true as const,
+          value: {
+            repoUrl: 'http://localhost:7200', reachable: true,
+            repositories: [{ id: 'isolated', title: '', readable: true, writable: true }],
+          },
+        })
+      }
+      return Promise.reject(new Error('Fixture rejected request'))
+    })
     const native = new ModelingClientTransport({ rpc: { call } })
     render(createElement(HitlComposerPanel, { matched: request, transport: native, t, inspectPath: () => {} }))
-    expect(screen.getByText('isolated')).toBeDefined()
+    await waitFor(() => { expect(screen.getByText(/Connected/)).toBeDefined() })
+    expect(screen.getAllByText('isolated').length).toBeGreaterThan(0)
     expect(screen.getByText('Run inference · Clear repository · Overwrite schema')).toBeDefined()
     const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' })
     expect(approve.disabled).toBe(true)
     fireEvent.click(screen.getByRole('checkbox'))
     expect(approve.disabled).toBe(false)
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Reviewed exact scope' } })
+    fireEvent.change(screen.getByLabelText(en.workflowNote), { target: { value: 'Reviewed exact scope' } })
     fireEvent.click(approve)
     await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(en.workflowRequestFailed) })
     expect(call).toHaveBeenCalledWith('/api', 'modeling.workflows.resolveHitl', {

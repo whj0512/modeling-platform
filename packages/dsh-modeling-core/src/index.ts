@@ -20,12 +20,22 @@ import { graphdbConfigSchema } from '@modeling/dsh-modeling-protocol'
 import type { ProjectId } from '@modeling/dsh-modeling-protocol'
 import { z } from 'zod'
 
+import { ModelingArtifactAggregator } from './artifacts/aggregator-service.ts'
+import { ModelingDomainPackRegistry, registerDomainPackRoutes } from './domain-packs/registry.ts'
+import { GraphdbAdminService } from './ontology-graph/graphdb-admin-service.ts'
+import type { GraphdbSchemaSource } from './ontology-graph/graphdb-admin-service.ts'
+import { GraphdbG6Service } from './ontology-graph/graphdb-g6-service.ts'
+import { managedPath } from './projects/path-safety.ts'
+import { fileStatus } from './projects/workspace-files.ts'
 import { ProjectVersionStore } from './projects/version-store.ts'
 import { ModelingWorkspaceGuard } from './projects/workspace-guard.ts'
 import { ModelingSkillCatalogService } from './skills/catalog-service.ts'
 import { openModelingDomains } from './storage/domains.ts'
 import { ModelingPromptTemplateService } from './templates/template-service.ts'
+import { registerDslRoutes } from './transport/dsl-routes.ts'
+import { registerGraphRoutes } from './transport/graph-routes.ts'
 import { registerProjectRoutes } from './transport/project-routes.ts'
+import { registerArtifactRoutes } from './transport/resource-stream.ts'
 import { ModelingHostTransport, registerHealthChecks } from './transport/rpc-bridge.ts'
 import { bindNativeSkillSync, registerSkillRoutes } from './transport/skill-routes.ts'
 import { registerTemplateRoutes } from './transport/template-routes.ts'
@@ -50,6 +60,7 @@ export const inject = [
 export const Config = z.object({
   retainRecentRuns: z.int().nonnegative().default(20),
   defaultGraphdb: graphdbConfigSchema.default({ repoUrl: 'http://localhost:7200', repoId: 'requirement' }),
+  graphdbQueryTimeoutMs: z.int().positive().max(2_147_483_647).default(10_000),
   maxConcurrency: z.int().positive().default(3),
   maxRetries: z.int().nonnegative().default(2),
 }).prefault({}).readonly()
@@ -85,6 +96,20 @@ export function apply(ctx: Context, config: z.infer<typeof Config>): void {
     registerSkillUpload(transport, catalog)
   }, async function* (projects, tables) {
     const versions = new ProjectVersionStore(projects, config.retainRecentRuns)
+    const graph = new GraphdbG6Service(projects, versions, config.defaultGraphdb, config.graphdbQueryTimeoutMs)
+    const graphAdmin = new GraphdbAdminService(async (signal) => {
+      const skill = await ctx.skills.get('graphdb-upload', { signal })
+      if (skill?.resourceBase?.kind !== 'directory') return []
+      const sources: GraphdbSchemaSource[] = []
+      for (const name of ['requirement-ontology.ttl', 'requirement-shapes.ttl']) {
+        const path = managedPath(skill.resourceBase.path, 'scripts/ontology/' + name)
+        if ((await fileStatus(path))?.isFile() === true) sources.push({ name, path })
+      }
+      return sources
+    })
+    const artifacts = new ModelingArtifactAggregator(projects, versions, graph)
+    const domainPacks = new ModelingDomainPackRegistry(projects)
+    ctx.effect(() => ctx.provide('modelingDomainPacks', domainPacks), 'modeling-domain-packs: extension service')
     const guard = new ModelingWorkspaceGuard(projects, ctx.workingDirectory)
     ctx.effect(() => ctx.tools.guard(guard.check), 'modeling-core: original baseline guard')
     registerProjectRoutes(transport, projects, versions, (projectId) => { assertProjectIdle?.(projectId) })
@@ -129,6 +154,10 @@ export function apply(ctx: Context, config: z.infer<typeof Config>): void {
     assertProjectIdle = (projectId) => { engine.assertProjectIdle(projectId) }
     yield async () => { assertProjectIdle = undefined; await engine.close(); await runtime.close() }
     await engine.restore()
+    registerDslRoutes(transport, projects)
+    registerGraphRoutes(transport, graph, graphAdmin)
+    registerArtifactRoutes(transport, artifacts, engine)
+    registerDomainPackRoutes(transport, domainPacks)
     runtime.bind(() => { engine.refreshCapacity() })
     ctx.effect(() => ctx.on('settings/document-updated', (namespace) => {
       if (namespace === 'subagent') engine.refreshCapacity()

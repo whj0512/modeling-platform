@@ -79,7 +79,14 @@ export class ProjectVersionStore {
    */
   constructor(private readonly projects: ModelingProjectService, private readonly retainRecentRuns = 20) {}
 
-  private async readSnapshot(project: ModelingProjectRecord, id: SnapshotId, signal: AbortSignal): Promise<ProjectSnapshotManifest> {
+  /**
+   * Loads a validated immutable snapshot manifest from the workspace.
+   * @param project - owner of the snapshot.
+   * @param id - stored snapshot identifier.
+   * @param signal - read cancellation.
+   * @returns the verified manifest.
+   */
+  async readSnapshot(project: ModelingProjectRecord, id: SnapshotId, signal: AbortSignal): Promise<ProjectSnapshotManifest> {
     let raw: unknown
     try {
       raw = await readJson(snapshotPath(project.workspaceRoot, id), signal)
