@@ -41,13 +41,17 @@ export function registerArtifactRoutes(
   transport.register('modeling.artifacts.getProjectGraphSnapshot', ({ projectId }, { signal }) => artifacts.graphSnapshot(projectId, signal))
   transport.register('modeling.artifacts.getDiffSnapshot', (request, { signal }) => artifacts.diff(request, signal))
 
+  const open = async (uri: string, publish: (value: ModelingResourcePayload) => void, signal: AbortSignal) => {
+    const address = parseModelingResourceUri(uri)
+    if (address === undefined || address.kind === 'rtm') throw projectError('INVALID_INPUT', 'Unsupported modeling resource')
+    if (address.kind === 'workflow-run') await workflowStream(engine, address.runId, publish, signal)
+    else await artifacts.stream(address, publish, signal)
+  }
+  transport.registerResourceBatch(open)
   transport.registerSse('/api/modeling/stream/resource', async (request, emit, signal) => {
-    const address = parseModelingResourceUri(new URL(request.url).searchParams.get('address') ?? '')
-    const publish = (value: ModelingResourcePayload) => { emit('snapshot', { ok: true, value }) }
+    const uri = new URL(request.url).searchParams.get('address') ?? ''
     try {
-      if (address === undefined || address.kind === 'rtm') throw projectError('INVALID_INPUT', 'Unsupported modeling resource')
-      if (address.kind === 'workflow-run') await workflowStream(engine, address.runId, publish, signal)
-      else await artifacts.stream(address, publish, signal)
+      await open(uri, (value) => { emit('snapshot', { ok: true, value }) }, signal)
     } catch (error) {
       if (signal.aborted) return
       const known = modelingFailureSchema.unwrap().strip().safeParse(error)

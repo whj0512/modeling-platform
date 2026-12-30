@@ -1,13 +1,20 @@
 /** Client transport adapter for Harness RPC and authenticated exact HTTP routes. */
 import type { ConnectionHandle, RpcFetch } from '@deepseek-ai/dsh-client-connection/client'
 import {
-  MODELING_RPC_ENDPOINTS, MODELING_STREAM_ROUTES, MODELING_UPLOAD_ROUTES, modelingFailureSchema,
+  MODELING_RPC_ENDPOINTS, MODELING_STREAM_ROUTES, MODELING_UPLOAD_ROUTES, modelingFailureSchema, resourceSubscriptionSchema,
 } from '@modeling/dsh-modeling-protocol'
 import type { ModelingRpcEndpoint, ModelingRpcRequest, ModelingRpcResult } from '@modeling/dsh-modeling-protocol'
 import type { z } from 'zod'
 
 type StreamPath = keyof typeof MODELING_STREAM_ROUTES
 type UploadPath = keyof typeof MODELING_UPLOAD_ROUTES
+type ResourceFrame = z.output<(typeof MODELING_STREAM_ROUTES)['/api/modeling/stream/resource']>
+
+interface ResourceListener {
+  readonly publish: (frame: ResourceFrame) => void
+  readonly disconnect: (error: unknown) => void
+  readonly reject: (error: unknown) => void
+}
 
 interface ExactRouteOptions {
   readonly signal: AbortSignal
@@ -92,6 +99,10 @@ async function* sseData(body: ReadableStream<Uint8Array>, signal: AbortSignal): 
 
 /** Typed application transport without carrier details in UI components. */
 export class ModelingClientTransport {
+  private readonly resources = new Map<string, Set<ResourceListener>>()
+  private resourceConnection?: AbortController
+  private refreshQueued = false
+
   /**
    * Binds the transport to the Harness Client.
    * @param connection - Connection service supplying the authenticated unary channel.
@@ -129,15 +140,22 @@ export class ModelingClientTransport {
   async subscribeSse<Path extends StreamPath>(
     path: Path,
     onFrame: (frame: z.output<(typeof MODELING_STREAM_ROUTES)[Path]>) => void,
-    options: ExactRouteOptions & { readonly onDisconnect?: (error: unknown) => void },
+    options: ExactRouteOptions & { readonly onDisconnect?: (error: unknown) => void }
+      & (Path extends '/api/modeling/stream/resources' ? z.output<typeof resourceSubscriptionSchema> : { readonly addresses?: never }),
   ): Promise<void> {
     const { signal, query, onDisconnect } = options
+    const init: RequestInit = options.addresses === undefined
+      ? { method: 'GET', headers: { accept: 'text/event-stream' } }
+      : {
+        method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' },
+        body: JSON.stringify(resourceSubscriptionSchema.parse({ addresses: options.addresses })),
+      }
     let retry = INITIAL_RETRY_MS
     for (;;) {
       try {
         signal.throwIfAborted()
         const response = await this.send(routeUrl(path, query), {
-          method: 'GET', credentials: 'same-origin', headers: { accept: 'text/event-stream' }, signal,
+          ...init, credentials: 'same-origin', signal,
         })
         const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
         if (!response.ok || response.body === null || mediaType !== 'text/event-stream') {
@@ -157,6 +175,76 @@ export class ModelingClientTransport {
       await retryDelay(retry, signal)
       retry = Math.min(retry * 2, MAX_RETRY_MS)
     }
+  }
+
+  /**
+   * Holds a resource on the provider's shared stream so pinned tabs cannot starve HTTP/1.1 RPC.
+   * @param address - exact resource URI including the full Diff selection.
+   * @param publish - recipient of snapshots and failures for this URI only.
+   * @param signal - lifetime of this holder.
+   * @param disconnect - reports transport interruptions while reconnecting.
+   * @returns completion on release or rejection on terminal transport failure.
+   */
+  async subscribeResource(
+    address: string, publish: ResourceListener['publish'], signal: AbortSignal, disconnect: ResourceListener['disconnect'],
+  ): Promise<void> {
+    if (signal.aborted) return
+    const listeners = this.resources.get(address) ?? new Set<ResourceListener>()
+    const { promise, resolve, reject } = Promise.withResolvers<void>()
+    const listener = { publish, disconnect, reject }
+    const release = () => {
+      if (!listeners.delete(listener)) return
+      if (listeners.size === 0) {
+        this.resources.delete(address)
+        this.refreshResources()
+      }
+      resolve()
+    }
+    listeners.add(listener)
+    this.resources.set(address, listeners)
+    signal.addEventListener('abort', release, { once: true })
+    this.refreshResources()
+    try {
+      await promise
+    } finally {
+      signal.removeEventListener('abort', release)
+      release()
+    }
+  }
+
+  private refreshResources(): void {
+    // Invalidate the old reader synchronously, then combine all holds/releases in this render.
+    this.resourceConnection?.abort()
+    if (this.refreshQueued) return
+    this.refreshQueued = true
+    queueMicrotask(() => {
+      this.refreshQueued = false
+      const addresses = [...this.resources.keys()]
+      const first = addresses[0]
+      if (first === undefined) return
+      const controller = new AbortController()
+      this.resourceConnection = controller
+      const { signal } = controller
+      const publish = (address: string, frame: ResourceFrame) => {
+        if (signal.aborted) return
+        this.resources.get(address)?.forEach((listener) => { listener.publish(frame) })
+      }
+      const onDisconnect = (error: unknown) => {
+        if (signal.aborted) return
+        this.resources.forEach((group) => { group.forEach((listener) => { listener.disconnect(error) }) })
+      }
+      const task = addresses.length === 1
+        ? this.subscribeSse('/api/modeling/stream/resource', (frame) => { publish(first, frame) },
+          { signal, query: new URLSearchParams({ address: first }), onDisconnect })
+        : this.subscribeSse('/api/modeling/stream/resources', (frame) => {
+          if (frame.ok) publish(frame.value.address, frame.value.result)
+          else onDisconnect(frame.error)
+        }, { signal, addresses, onDisconnect })
+      void task.catch((error: unknown) => {
+        if (signal.aborted) return
+        this.resources.forEach((group) => { group.forEach((listener) => { listener.reject(error) }) })
+      })
+    })
   }
 
   /**

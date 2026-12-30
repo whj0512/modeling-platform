@@ -134,11 +134,20 @@ export type ModelingRpcResult<Name extends ModelingRpcEndpoint> = z.infer<Endpoi
 /** Monotonic heartbeat snapshot emitted on connect and on each timer tick. */
 export const heartbeatSchema = z.strictObject({ count: z.int().nonnegative() }).readonly()
 
+/** A shared stream carries independent snapshots for the currently held resource URIs. */
+export const resourceSubscriptionSchema = z.strictObject({
+  addresses: z.array(z.string().min(1)).min(1).readonly(),
+}).readonly()
+const resourceResult = resultSchema(modelingResourcePayloadSchema)
+
 /** Exact authenticated stream routes owned by modeling. */
 export const MODELING_STREAM_ROUTES = {
   '/api/modeling/stream/heartbeat': resultSchema(heartbeatSchema),
   '/api/modeling/stream/skills': resultSchema(skillTreeSnapshotSchema),
-  '/api/modeling/stream/resource': resultSchema(modelingResourcePayloadSchema),
+  '/api/modeling/stream/resource': resourceResult,
+  '/api/modeling/stream/resources': resultSchema(z.strictObject({
+    address: z.string().min(1), result: resourceResult,
+  }).readonly()),
   '/api/modeling/stream/hitl': resultSchema(z.array(sessionPendingHitlSchema).readonly()),
 } as const satisfies Readonly<Record<`/api/modeling/stream/${string}`, z.ZodType>>
 

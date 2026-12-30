@@ -41,7 +41,7 @@ export async function* modelingResource(transport: ModelingClientTransport, addr
     frame = next
     wake()
   }
-  const task = transport.subscribeSse('/api/modeling/stream/resource', (input) => {
+  const task = transport.subscribeResource(address, (input) => {
     if (!input.ok) {
       publish(input)
       return
@@ -54,11 +54,8 @@ export async function* modelingResource(transport: ModelingClientTransport, addr
           && value.left === resource.left && value.right === resource.right
         : 'features' in value && value.projectId === resource.projectId
         && (resource.kind === 'graph' ? 'syncStatus' in value : 'graphdbSyncStatus' in value)) publish(input)
-  }, {
-    signal: lifetime, query: new URLSearchParams({ address }),
-    onDisconnect() {
-      publish({ ok: false, error: { code: MODELING_ERROR_CODES.INTERNAL, message: 'Modeling stream disconnected', details: {} } })
-    },
+  }, lifetime, () => {
+    publish({ ok: false, error: { code: MODELING_ERROR_CODES.INTERNAL, message: 'Modeling stream disconnected', details: {} } })
   }).catch((error: unknown) => {
     if (!lifetime.aborted) publish({ ok: false, error: {
       code: MODELING_ERROR_CODES.INTERNAL, message: error instanceof Error ? error.message : String(error), details: {},

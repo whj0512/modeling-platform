@@ -4,9 +4,9 @@ import { clientRequestSchema, RpcId } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionRpcResult, HostConnectionHandle, PeerScope, ServerResponse } from '@deepseek-ai/dsh-client-connection'
 import {
   MODELING_ERROR_CODES, MODELING_RPC_ENDPOINTS, MODELING_STREAM_ROUTES, MODELING_UPLOAD_ROUTES,
-  failureResultSchema, modelingFailureSchema,
+  failureResultSchema, modelingFailureSchema, resourceSubscriptionSchema,
 } from '@modeling/dsh-modeling-protocol'
-import type { ModelingRpcEndpoint, ModelingRpcRequest, ModelingRpcResult, Result } from '@modeling/dsh-modeling-protocol'
+import type { ModelingResourcePayload, ModelingRpcEndpoint, ModelingRpcRequest, ModelingRpcResult, Result } from '@modeling/dsh-modeling-protocol'
 
 // Host exceptions can carry extra fields that do not belong on the wire.
 const businessFailureSchema = modelingFailureSchema.unwrap().strip().readonly()
@@ -163,14 +163,63 @@ export class ModelingHostTransport {
    * @param handler - producer that emits the current snapshot before subsequent events.
    * @returns a disposer for the route and its active producers.
    */
-  registerSse(path: StreamPath, handler: StreamHandler): () => Promise<void> {
+  registerSse(path: Exclude<StreamPath, '/api/modeling/stream/resources'>, handler: StreamHandler): () => Promise<void> {
+    return this.registerStreamRoute(path, 'GET', (request, lifetime) =>
+      Promise.resolve(this.streamResponse(path, handler, request, lifetime)))
+  }
+
+  /**
+   * Shares one response across pinned resources without putting a transcript's URIs in a GET URL.
+   * @param open - one independent producer per distinct resource, scoped to the shared request.
+   * @returns disposer for the route and all active producers.
+   */
+  registerResourceBatch(open: (
+    address: string, publish: (value: ModelingResourcePayload) => void, signal: AbortSignal,
+  ) => Promise<void>): () => Promise<void> {
+    const path = '/api/modeling/stream/resources'
+    return this.registerStreamRoute(path, 'POST', async (request, lifetime) => {
+      if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+        return new Response('content type must be application/json', { status: 415 })
+      }
+      let input: unknown
+      try {
+        input = await request.json()
+      } catch (_error) {
+        return new Response('body is not JSON', { status: 400 })
+      }
+      const parsed = resourceSubscriptionSchema.safeParse(input)
+      if (!parsed.success) return new Response('invalid resource subscription', { status: 400 })
+      const addresses = [...new Set(parsed.data.addresses)]
+      const handler: StreamHandler = async (_request, emit, signal) => {
+        await Promise.all(addresses.map(async (address) => {
+          const send = (result: Result<ModelingResourcePayload>) => {
+            emit(result.ok ? 'snapshot' : 'failure', { ok: true, value: { address, result } })
+          }
+          try {
+            await open(address, (value) => { send({ ok: true, value }) }, signal)
+          } catch (error) {
+            if (signal.aborted) return
+            const known = businessFailureSchema.safeParse(error)
+            if (!known.success) this.ctx.logger.error('Modeling resource failed', { address, error })
+            send(known.success ? { ok: false, error: known.data } : failure('INTERNAL', 'Modeling resource failed'))
+          }
+        }))
+      }
+      // Every producer may emit its initial snapshot before the HTTP reader attaches.
+      return this.streamResponse(path, handler, request, lifetime, Math.max(32, addresses.length + 1))
+    })
+  }
+
+  private registerStreamRoute(
+    path: StreamPath, method: 'GET' | 'POST', open: (request: Request, lifetime: AbortSignal) => Promise<Response>,
+  ): () => Promise<void> {
     return this.ctx.effect(() => {
       const lifetime = new AbortController()
       const dispose = this.connection.fetch.register({
         path,
-        methods: ['GET'],
+        methods: [method],
         requestBody: 'buffered',
-        fetch: request => Promise.resolve(this.streamResponse(path, handler, request, lifetime.signal)),
+        fetch: request => open(request, lifetime.signal),
       })
       return async () => {
         lifetime.abort()
@@ -179,7 +228,7 @@ export class ModelingHostTransport {
     }, `modeling-core: SSE route ${path}`)
   }
 
-  private streamResponse(path: StreamPath, handler: StreamHandler, request: Request, lifetime: AbortSignal): Response {
+  private streamResponse(path: StreamPath, handler: StreamHandler, request: Request, lifetime: AbortSignal, highWaterMark = 32): Response {
     const cancellation = new AbortController()
     const signal = AbortSignal.any([lifetime, request.signal, cancellation.signal])
     const encoder = new TextEncoder()
@@ -225,7 +274,7 @@ export class ModelingHostTransport {
         detachAbort()
         cancellation.abort()
       },
-    }, { highWaterMark: 32 })
+    }, { highWaterMark })
     return new Response(body, {
       headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform' },
     })

@@ -2,7 +2,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { Peer, serverResponseSchema } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionFetchRoute, HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
-import { MODELING_ERROR_CODES } from '@modeling/dsh-modeling-protocol'
+import { MODELING_ERROR_CODES, MODELING_STREAM_ROUTES, workflowRunCheckpointSchema } from '@modeling/dsh-modeling-protocol'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ModelingHostTransport, registerHealthChecks } from '../src/transport/rpc-bridge.ts'
@@ -44,6 +44,78 @@ async function mount() {
 }
 
 describe('Phase 0 Host transport and lifecycle', () => {
+  it('INV-03 isolates missing records, supports a burst of pinned runs and releases all holders', async () => {
+    const ctx = new Context()
+    const browserPeer = new Peer(ctx, { principal: { kind: 'owner' } })
+    const path = '/api/modeling/stream/resources'
+    const routes = new Map<string, ConnectionFetchRoute>()
+    const closed = vi.fn()
+    const open = vi.fn()
+    const plugin = ctx.plugin((owner) => {
+      const transport = new ModelingHostTransport(owner, { browserPeer, fetch: {
+        register(route) {
+          routes.set(route.path, route)
+          return async () => { routes.delete(route.path) }
+        },
+      } })
+      transport.registerResourceBatch(async (address, publish, signal) => {
+        open(address)
+        if (address.endsWith('/missing')) throw Object.assign(new Error('Missing'), {
+          code: MODELING_ERROR_CODES.NOT_FOUND, details: {},
+        })
+        const run = workflowRunCheckpointSchema.parse({
+          recordSchemaVersion: 1, runId: address.split('/').at(-1), projectId: 'project', workflowId: 'wf-1',
+          workflowVersion: '1', sessionId: 'session', parentToolCallId: 'call', rootArgs: {}, stages: {},
+          dialogueTurns: [], gateResults: [], deliverables: [], status: 'running', updatedAt: '2026-12-10T00:00:00Z',
+        })
+        publish(run)
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => { closed(address); resolve() }, { once: true })
+        })
+      })
+    })
+    await plugin.await()
+    try {
+      const route = routes.get(path)
+      if (!route) throw new Error('Missing resource batch route')
+      expect(route.methods).toEqual(['POST'])
+      expect(route.requestBody).toBe('buffered')
+      expect((await route.fetch(post(path, '{}', 'text/plain'))).status).toBe(415)
+      for (const invalid of ['{', '{}', '{"addresses":[]}', '{"addresses":[null]}']) {
+        expect((await route.fetch(post(path, invalid))).status).toBe(400)
+      }
+      expect(open).not.toHaveBeenCalled()
+      const prefix = 'dsh-resource://modeling/workflow-run/'
+      const addresses = Array.from({ length: 40 }, (_, index) => prefix + 'run-' + String(index))
+      const missing = prefix + 'missing'
+      const response = await route.fetch(post(path, JSON.stringify({ addresses: [missing, ...addresses, addresses[0]] })))
+      const reader = response.body?.getReader()
+      if (!reader) throw new Error('Missing shared stream')
+      const snapshots: string[] = []
+      for (let i = 0; i <= addresses.length; i++) {
+        const chunk = new TextDecoder().decode((await reader.read()).value)
+        const frame = MODELING_STREAM_ROUTES[path].parse(JSON.parse(chunk.split('data: ')[1] ?? ''))
+        if (!frame.ok) throw new Error(frame.error.message)
+        const { address, result } = frame.value
+        if (address === missing) {
+          expect(result).toMatchObject({ ok: false, error: { code: MODELING_ERROR_CODES.NOT_FOUND } })
+        } else {
+          expect(result).toMatchObject({ ok: true, value: { runId: address.slice(prefix.length) } })
+          snapshots.push(address)
+        }
+      }
+      expect(snapshots).toEqual(addresses)
+      expect(open).toHaveBeenCalledTimes(41)
+      expect(closed).not.toHaveBeenCalled()
+      await reader.cancel()
+      expect(closed).toHaveBeenCalledTimes(40)
+    } finally {
+      await plugin.dispose()
+      await browserPeer.dispose()
+    }
+    expect(routes.size).toBe(0)
+  })
+
   it('dispatches exact POST routes with standard RPC envelopes and disposes registrations', async () => {
     const { plugin, routes, browserPeer, listTemplates } = await mount()
     try {
