@@ -1,5 +1,5 @@
 /** Native sidebar launchers bind to the Workspace registry's Session membership. */
-import { Button, MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
+import { MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkbenchTarget } from './workbench-store.ts'
 
@@ -24,7 +24,9 @@ export function WorkbenchLauncherEntries({ sessionId, t, useSessions, useWorkspa
   const open = () => { closeMenu?.(); launch({ sessionId, root }) }
   return closeMenu
     ? <MenuItemButton icon={<WorkbenchIcon />} onSelect={open}>{t('wbOpen')}</MenuItemButton>
-    : <Button variant="ghost" size="sm" aria-label={t('wbOpen')} title={t('wbOpen')} onClick={open}><WorkbenchIcon /></Button>
+    : <button type="button" className="modeling-wb-row-action" aria-label={t('wbOpen')} title={t('wbOpen')} onClick={open}>
+      <WorkbenchIcon />
+    </button>
 }
 
 /** @param props - native menu hooks. @returns the matching workspace action. */

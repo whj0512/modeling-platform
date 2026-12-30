@@ -8,6 +8,8 @@
     "pnpm": ">=10"
   },
   "scripts": {
+    "web": "node scripts/web.ts",
+    "web:import": "node packages/dsh-modeling-core/scripts/import-web-home.ts",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
     "test": "pnpm -r test",

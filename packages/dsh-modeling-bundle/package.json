@@ -3,6 +3,10 @@
   "type": "module",
   "name": "@modeling/dsh-modeling-bundle",
   "description": "DeepSeek Harness modeling platform plugin bundle",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "node ../../scripts/run-tests.mjs"
+  },
   "exports": {
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"

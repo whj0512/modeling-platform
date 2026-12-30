@@ -21,13 +21,18 @@ type Slot = PromptTemplateSpec['userSlots'][number]
 type Value = TemplateCompileDraft['slots'][string]
 type Failure = 'scenarioLoadError' | 'scenarioUploadError' | 'scenarioCompileError' | 'scenarioDraftChanged'
 type Action = 'preview' | 'submit' | 'upload'
+type Dock = PropsRuntime<'conversation.input.dock'>
+type Summary = SessionListState['byId'][SessionId]
 type SessionList = {
   readonly subscribe: (listener: () => void) => () => void
-  readonly getSnapshot: () => SessionListState
+  readonly getSnapshot: () => { readonly byId: Readonly<Record<SessionId, Pick<Summary, 'cwd'>>> }
 }
 
-/** Composer owner props and injected template state. */
-export interface ScenarioSlotBarProps extends PropsRuntime<'conversation.input.dock'>, PropsLocale<'modeling'> {
+/** Only the dock fields the template and quote actions consume. */
+export interface ScenarioSlotBarProps extends PropsLocale<'modeling'> {
+  readonly session: Pick<Dock['session'], 'subagent' | 'removed'>
+  readonly input: Pick<Dock['input'], 'phase' | 'draft'>
+  readonly inputActions: Pick<Dock['inputActions'], 'captureInsertion' | 'insertText' | 'submit'>
   readonly addressedSessionId: SessionId
   readonly transport: ModelingClientTransport
   readonly store: SessionUiStore
@@ -204,11 +209,11 @@ function ScenarioTemplateForm({
     request.current = controller
     setAction(kind)
     setActionError('')
-    void operation(signal).catch((error: unknown) => {
-      if (!signal.aborted) setActionError(errorText(error, failure, t))
-    }).finally(() => {
+    void operation(signal).finally(() => {
       if (request.current === controller) request.current = undefined
       if (!signal.aborted) setAction(undefined)
+    }).catch((error: unknown) => {
+      if (!signal.aborted) setActionError(errorText(error, failure, t))
     })
   }
 

@@ -121,7 +121,7 @@ export const MODELING_RPC_ENDPOINTS = {
   'modeling.graph.createRepository': endpoint(graphdbCreateRepositoryRequestSchema, graphdbCreateRepositoryResponseSchema),
   'modeling.domainPacks.list': endpoint(project, domainPackSelectionSchema),
   'modeling.domainPacks.select': endpoint(project.unwrap().extend({ packId: identifierSchema.nullable() }).readonly(), domainPackSelectionSchema),
-} as const
+} as const satisfies Readonly<Record<'modeling.ping' | `modeling.${string}.${string}`, ReturnType<typeof endpoint>>>
 
 type EndpointRegistry = typeof MODELING_RPC_ENDPOINTS
 /** Names reserved for modeling unary RPC. */
@@ -140,11 +140,11 @@ export const MODELING_STREAM_ROUTES = {
   '/api/modeling/stream/skills': resultSchema(skillTreeSnapshotSchema),
   '/api/modeling/stream/resource': resultSchema(modelingResourcePayloadSchema),
   '/api/modeling/stream/hitl': resultSchema(z.array(sessionPendingHitlSchema).readonly()),
-} as const
+} as const satisfies Readonly<Record<`/api/modeling/stream/${string}`, z.ZodType>>
 
 /** Exact authenticated upload routes owned by modeling. */
 export const MODELING_UPLOAD_ROUTES = {
   '/api/modeling/upload/skill-zip': resultSchema(skillImportPreviewSchema),
   '/api/modeling/upload/baseline-doc': resultSchema(projectBaselineSchema),
   '/api/modeling/upload/template-input': resultSchema(templateFileSchema),
-} as const
+} as const satisfies Readonly<Record<`/api/modeling/upload/${string}`, z.ZodType>>

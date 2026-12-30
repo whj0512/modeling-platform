@@ -15,6 +15,10 @@ import { apply } from '../src/client/index.ts'
 function mockClient() {
   const ctx = new Context()
   const registrations = new Set<string>()
+  const entries = new Map<object, string>()
+  const tabs = new Set<string>()
+  const previews = new Map<string, readonly string[]>()
+  const navigation = new Set<() => void>()
   const dictionary = new Set<string>()
   const listeners = new Set<string>()
   const triggers = new Set<string>()
@@ -25,6 +29,18 @@ function mockClient() {
     connection: { rpc: {} },
     sessions: {},
     sidebarRight: {},
+    sidebarRightTabs: {
+      register({ id }: { readonly id: string }) {
+        tabs.add(id)
+        return () => { tabs.delete(id) }
+      },
+    },
+    documentPreviews: {
+      register({ id, extensions }: { readonly id: string; readonly extensions: readonly string[] }) {
+        previews.set(id, extensions)
+        return () => { previews.delete(id) }
+      },
+    },
     resources: {
       register(provider: ResourceProvider<'modeling'>) {
         resources.add(provider.protocol)
@@ -41,7 +57,16 @@ function mockClient() {
         return () => { triggers.delete(source.name) }
       },
     },
-    layout: { selectPanel, panelInfo: { getSnapshot: () => ({ activePanelId: 'modeling.skills' }) } },
+    layout: {
+      selectPanel,
+      panelInfo: {
+        getSnapshot: () => ({ activePanelId: 'modeling.skills' }),
+        subscribe(listener: () => void) {
+          navigation.add(listener)
+          return () => { navigation.delete(listener) }
+        },
+      },
+    },
     locale: {
       bind: () => (key: string) => key,
       register(namespace: string) {
@@ -58,14 +83,18 @@ function mockClient() {
           listeners.delete(slot)
         }
       },
-      register(options: { readonly name: string }) {
+      register(options: { readonly name: string; readonly id?: string; readonly key?: string }) {
         registrations.add(options.name)
-        return () => { registrations.delete(options.name) }
+        entries.set(options, options.name + '/' + (options.id ?? options.key ?? ''))
+        return () => {
+          entries.delete(options)
+          registrations.delete(options.name)
+        }
       },
     },
   }
   for (const [key, value] of Object.entries(services)) ctx.reflect.provide(key, value)
-  return { ctx, registrations, dictionary, listeners, triggers, resources, providers, selectPanel }
+  return { ctx, registrations, entries, tabs, previews, navigation, dictionary, listeners, triggers, resources, providers, selectPanel }
 }
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -112,18 +141,25 @@ describe('INV-10 modeling resource ownership', () => {
 
 describe('Phase 2 Client plugin lifecycle', () => {
   it('mounts and clears the main slot, sidebar, dictionary, styles and navigation twice', async () => {
-    const { ctx, registrations, dictionary, listeners, triggers, resources, selectPanel } = mockClient()
+    const { ctx, registrations, entries, tabs, dictionary, listeners, triggers, resources, selectPanel } = mockClient()
     const style = 'style[data-plugin="@modeling/dsh-modeling-ui"]'
     for (let round = 0; round < 2; round++) {
       const fiber = ctx.plugin(apply)
       await fiber.await()
       expect([...registrations]).toEqual(['main', 'sidebar.panellist', 'conversation.input.dock', 'tool.call.toolview', 'settings.section'])
+      expect([...entries.values()].sort()).toEqual([
+        'main/modeling.skills', 'sidebar.panellist/modeling.skills', 'main/modeling.workflows', 'sidebar.panellist/modeling.workflows',
+        'conversation.input.dock/modeling.scenario-slot-bar', 'conversation.input.dock/modeling.workflow-hitl',
+        'tool.call.toolview/modeling_run_workflow', 'settings.section/modeling.settings',
+      ].sort())
+      expect(tabs.size).toBe(0)
       expect([...resources]).toEqual(['modeling'])
       expect([...triggers]).toEqual(['modeling-scenarios'])
       expect([...dictionary]).toEqual(['modeling'])
       expect(document.head.querySelectorAll(style)).toHaveLength(1)
       await fiber.dispose()
       expect(registrations.size).toBe(0)
+      expect(entries.size).toBe(0)
       expect(dictionary.size).toBe(0)
       expect(listeners.size).toBe(0)
       expect(triggers.size).toBe(0)
@@ -160,6 +196,38 @@ describe('Phase 2 Client plugin lifecycle', () => {
       if (!result || typeof result !== 'object') throw new Error('Missing visualizer exports')
       expect(typeof Reflect.get(result, 'GraphdbRelationshipPanel')).toBe('function')
       expect(typeof Reflect.get(result, 'WorkbenchGraph')).toBe('function')
+      const install: unknown = Reflect.get(result, 'apply')
+      if (typeof install !== 'function') throw new Error('Missing visualizer apply')
+      const { ctx, entries, tabs, previews, navigation, dictionary, listeners } = mockClient()
+      const styles = 'style[data-plugin="@modeling/dsh-modeling-visualizers"]'
+      for (let round = 0; round < 2; round++) {
+        const fiber = ctx.plugin((scope) => { Reflect.apply(install, undefined, [scope]) })
+        try {
+          await fiber.await()
+          expect([...tabs].sort()).toEqual(['@modeling/tab-diff', '@modeling/tab-workflow-run'])
+          expect([...previews]).toEqual([['@modeling/preview-dsl', ['dsl']]])
+          expect([...entries.values()]).toEqual(expect.arrayContaining([
+            'main/modeling.workbench', 'sidebar.panellist/modeling.workbench',
+            'sidebar.workspaces.session.row.action/modeling.open-workbench',
+            'sidebar.workspaces.session.menu.item/modeling.open-workbench',
+          ]))
+          expect(navigation.size).toBe(1)
+          expect(document.head.querySelectorAll(styles)).toHaveLength(2)
+          const action = document.createElement('button')
+          action.className = 'modeling-wb-row-action'
+          document.body.append(action)
+          try {
+            expect(getComputedStyle(action).width).toBe('16px')
+            expect(getComputedStyle(action).padding).toBe('0px')
+          } finally {
+            action.remove()
+          }
+        } finally {
+          await fiber.dispose()
+        }
+        for (const registry of [entries, tabs, previews, navigation, dictionary, listeners]) expect(registry.size).toBe(0)
+        expect(document.head.querySelectorAll(styles)).toHaveLength(0)
+      }
     }
     if (pkg === 'ui') {
       expect(factoryRequire).toHaveBeenCalledWith('react')

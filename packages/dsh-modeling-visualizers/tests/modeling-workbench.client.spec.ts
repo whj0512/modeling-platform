@@ -37,7 +37,7 @@ const data = workspaceWorkbenchSnapshotSchema.parse({
   }],
 })
 
-it('INV-10 filters, follows DSL anchors, requests a graph root and resolves the reverse jump', async () => {
+it('INV-10 toggles features, shows requirement details first, switches to DSL editor and exposes feature DSL catalog', async () => {
   const call = vi.fn(() => Promise.resolve({ ok: true as const, value: { text: 'Environment {}', sha256: 'a'.repeat(64), readOnly: false } }))
   const transport = new ModelingClientTransport({ rpc: { call } })
   const graph = vi.fn()
@@ -57,17 +57,37 @@ it('INV-10 filters, follows DSL anchors, requests a graph root and resolves the 
     })
   }
   render(createElement(Fixture))
-  await screen.findByText('door/Environment.dsl R2-anchor R2')
+  expect(screen.getByText('Source R2')).toBeTruthy()
+  expect(screen.queryByText('door/Environment.dsl R2-anchor R2')).toBeNull()
+  expect(screen.queryByText(en.wbFeatureOverview)).toBeNull()
+  expect(call).not.toHaveBeenCalled()
   expect(scroll).toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: `${en.wbCollapseFeature} Door` }))
+  expect(screen.queryByRole('button', { name: /R1/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: `${en.wbExpandFeature} Door` }))
+  expect(screen.getByRole('button', { name: /R1/ })).toBeTruthy()
+
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Source R1' } })
   expect(screen.queryByText('Source R2')).toBeNull()
+  expect(screen.getByText('Source R1')).toBeTruthy()
+
   fireEvent.click(screen.getByText('Environment.dsl#R1-anchor'))
   await screen.findByText('door/Environment.dsl R1-anchor R1')
   expect(call).toHaveBeenCalledWith('/api', 'modeling.dsl.readFile', {
     projectId: 'project-test', relPath: file.relPath,
   }, expect.any(AbortSignal))
+
+  fireEvent.click(screen.getByText(en.wbBackDetail))
+  expect(screen.getByText('Source R1')).toBeTruthy()
   fireEvent.click(screen.getByText(en.wbLocate))
   expect(graph).toHaveBeenCalledWith('R1')
+
+  fireEvent.click(screen.getByTitle('door'))
+  expect(screen.getByText(en.wbFeatureOverview)).toBeTruthy()
+  fireEvent.click(screen.getByText('door/Environment.dsl'))
+  await screen.findByText('door/Environment.dsl', { selector: 'pre' })
+  expect(screen.getByText(en.wbBackFeature)).toBeTruthy()
 })
 
 it('uses a matched Markdown source for relation checks and keeps read-only fallback on the uploaded repository', () => {

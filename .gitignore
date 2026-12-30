@@ -1,3 +1,8 @@
 node_modules/
 lib/
 coverage/
+/.dsh-web/
+/.dsh-web.lock
+/.dsh-web.lock.takeover-*
+/.dsh-web.import-*/
+/.dsh-web.publishing

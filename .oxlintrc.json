@@ -20,6 +20,7 @@
       "files": [
         "packages/*/src/**/*.{ts,tsx}",
         "packages/*/tests/**/*.{ts,tsx}",
+        "examples/*/{src,tests}/**/*.{ts,tsx}",
         "scripts/**/*.ts"
       ],
       "rules": {
@@ -304,8 +305,9 @@
     },
     {
       "files": [
-        "packages/dsh-modeling-ui/src/client/**/*.tsx",
-        "packages/dsh-modeling-visualizers/src/client/**/*.tsx"
+        "packages/dsh-modeling-ui/src/client/**/*.{ts,tsx}",
+        "packages/dsh-modeling-visualizers/src/client/**/*.{ts,tsx}",
+        "examples/*/src/client/**/*.{ts,tsx}"
       ],
       "rules": {
         "no-restricted-globals": [

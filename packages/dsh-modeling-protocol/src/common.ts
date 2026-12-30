@@ -23,7 +23,7 @@ export const MODELING_ERROR_CODES = {
   WORKFLOW_BLOCKED: 'modeling/workflow-blocked',
   ENVIRONMENT_DSL_REQUIRED: 'modeling/environment-dsl-required',
   GRAPHDB_UNAVAILABLE: 'modeling/graphdb-unavailable',
-} as const
+} as const satisfies Readonly<Record<Uppercase<string>, `modeling/${Lowercase<string>}`>>
 
 /** Validates codes emitted across the modeling transport boundary. */
 export const modelingErrorCodeSchema = z.enum(MODELING_ERROR_CODES)

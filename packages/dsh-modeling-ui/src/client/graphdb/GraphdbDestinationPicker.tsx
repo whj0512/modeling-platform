@@ -218,12 +218,12 @@ export function GraphdbDestinationPicker({
           + (created.schemaWarning === undefined ? '' : ' (' + created.schemaWarning + ')'))
         runProbe(created.repoUrl)
       })
+      .finally(() => {
+        if (!signal.aborted) setCreating(false)
+      })
       .catch((error: unknown) => {
         if (signal.aborted) return
         setCreateError(error instanceof Error ? error.message : t('workflowRequestFailed'))
-      })
-      .finally(() => {
-        if (!signal.aborted) setCreating(false)
       })
   }
 

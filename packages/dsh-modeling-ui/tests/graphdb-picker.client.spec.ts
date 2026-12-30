@@ -218,17 +218,17 @@ describe('GraphdbDestinationPicker, HitlComposerPanel and ScenarioSlotBar integr
     const sessionList = {
       subscribe: () => () => {},
       getSnapshot: () => ({
-        byId: { [sessionId]: { id: sessionId, cwd: '/workspace/demo' } },
-        order: [sessionId],
-      }) as unknown as ReturnType<Parameters<typeof ScenarioSlotBar>[0]['sessionList']['getSnapshot']>,
+        byId: { [sessionId]: { cwd: '/workspace/demo' } },
+      }),
     }
 
+    const messages: Readonly<Record<string, string>> = en
     const slotBarProps = {
-      addressedSessionId: sessionId, transport, store, sessionList, pluginSignal: controller.signal, t,
-      session: { id: sessionId, subagent: null },
+      addressedSessionId: sessionId, transport, store, sessionList, pluginSignal: controller.signal, t: key => messages[key] ?? key,
+      session: { removed: false, subagent: null },
       input: { phase: 'plain', draft: '' },
       inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }), insertText, submit },
-    } as unknown as ScenarioSlotBarProps
+    } satisfies ScenarioSlotBarProps
 
     render(createElement(ScenarioSlotBar, slotBarProps))
 

@@ -128,9 +128,9 @@ export function WorkflowStudioPage({ transport, pluginSignal, t }: WorkflowStudi
     setBusy(true)
     setError(undefined)
     setMessage(undefined)
-    void job(signal).catch((failure: unknown) => {
+    void job(signal).finally(() => { if (!signal.aborted) setBusy(false) }).catch((failure: unknown) => {
       if (!signal.aborted) setError(failure instanceof Error ? failure.message : t('studioFailed'))
-    }).finally(() => { if (!signal.aborted) setBusy(false) })
+    })
   }
   const reload = async (signal: AbortSignal) => {
     const value = await loadStudio(transport, signal)

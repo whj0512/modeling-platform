@@ -2,6 +2,8 @@
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
+import { z } from 'zod'
 import { Context } from '@deepseek-ai/cordis'
 import {
   MODELING_ERROR_CODES, runIdSchema, skillNameSchema, workflowDefinitionSchema, workflowIdSchema, workflowRunCheckpointSchema,
@@ -22,6 +24,7 @@ import { ModelingWorkflowEngine } from '../src/workflows/workflow-engine.ts'
 import type { WorkflowRuntime } from '../src/workflows/workflow-engine.ts'
 import { ModelingWorkflowService } from '../src/workflows/workflow-service.ts'
 import { projectFixture } from './project-fixture.ts'
+import { importWebHome } from '../scripts/import-web-home.ts'
 
 function table<K, T>(check: (value: T) => T = value => value) {
   const rows = new Map<K, T>()
@@ -139,9 +142,11 @@ describe('Phase 4 workflow execution', () => {
     ])
   })
 
-  it('REG-02 blocks downstream test generation when deterministic alignment reports a partial match', async () => {
+  it.each([
+    { missing: 0, partial: 1 }, { missing: 1, partial: 0 }, { missing: 1, partial: 1 },
+  ])('REG-02 blocks test generation for missing=$missing partial=$partial', async (summary) => {
     const f = await fixture()
-    await writeFile(join(f.workspace.root, 'alignment_result.json'), JSON.stringify({ summary: { missing: 0, partial: 1 } }))
+    await writeFile(join(f.workspace.root, 'alignment_result.json'), JSON.stringify({ summary }))
     const def = graph([{
       kind: 'gate', nodeId: 'check', label: 'Check',
       rule: {
@@ -153,8 +158,31 @@ describe('Phase 4 workflow execution', () => {
     await f.catalog.seed([{ definition: def }])
     const run = await f.start(def)
     expect(run.status).toBe('blocked')
-    expect(run.gateResults[0]?.details.metrics).toEqual({ missing: 0, partial: 1 })
+    expect(run.gateResults[0]?.details.metrics).toEqual(summary)
     expect(f.executeSkill).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { coverage: ['aligned', 'partial'], blocked: true },
+    { coverage: ['missing', 'aligned'], blocked: true },
+    { coverage: [], blocked: true },
+    { coverage: ['aligned'], blocked: false },
+  ])('REG-02 evaluates the shipped WF-2 alignment rule for $coverage', async ({ coverage, blocked }) => {
+    const f = await fixture()
+    const wf = builtinWorkflows.find(item => item.definition.workflowId === 'wf-2')?.definition
+    const gate = wf?.nodes.find(node => node.nodeId === 'check-alignment')
+    const next = wf?.nodes.find(node => node.kind === 'skill' && node.skillName === 'requirement-to-testcase')
+    if (gate?.kind !== 'gate' || next?.kind !== 'skill') throw new Error('WF-2 alignment or test generation missing')
+    await writeFile(join(f.workspace.root, 'alignment_result.json'), JSON.stringify({
+      blocking_requirement_ids: [], coverage: coverage.map(status => ({ status })),
+    }))
+    const definition = graph([gate, next], {
+      edges: [{ fromNodeId: gate.nodeId, toNodeId: next.nodeId, condition: 'pass' }],
+    })
+    await f.catalog.seed([{ definition }])
+    const run = await f.start(definition)
+    expect(run.status).toBe(blocked ? 'blocked' : 'succeeded')
+    expect(f.executeSkill).toHaveBeenCalledTimes(blocked ? 0 : 1)
   })
 
   it('REG-03 consumes only a matching one-use grant and sends zero unauthenticated requests for upload or inference', async () => {
@@ -172,7 +200,16 @@ describe('Phase 4 workflow execution', () => {
     const tokens = f.authorization.issueScopeToken(runId, { ...destination, allowedOps: operations, forbiddenOps: ['clear-repo'] })
     const token = tokens.get('append-abox')
     const use = { ...destination, runId, operationScope: 'append-abox' } as const
+    for (const mismatch of [
+      { ...use, runId: runIdSchema.parse('other-run') },
+      { ...use, repoUrl: 'http://localhost:7201' },
+      { ...use, operationScope: 'run-inference' as const },
+    ]) {
+      await expect(runAuthorizedGraphdb(f.authorization, token, mismatch, request))
+        .rejects.toMatchObject({ code: MODELING_ERROR_CODES.AUTHORIZATION_REQUIRED })
+    }
     await expect(runAuthorizedGraphdb(f.authorization, token, { ...use, repoId: 'another' }, request)).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
     await expect(runAuthorizedGraphdb(f.authorization, token, use, request)).resolves.toBe('done')
     await expect(runAuthorizedGraphdb(f.authorization, token, use, request)).rejects.toThrow()
     expect(request).toHaveBeenCalledTimes(1)
@@ -209,6 +246,97 @@ describe('Phase 4 workflow execution', () => {
     expect(f.executeSkill).toHaveBeenCalledTimes(1)
     expect([...f.workspace.auditRows.values()]).toMatchObject([{ decision: 'approved', sessionId: 'session', runId: pending.runId }])
   })
+
+  it('REG-04 restores imported WF-3 checkpoints without replaying upload or inference', async () => {
+    const f = await fixture({}, true)
+    await f.catalog.seed(builtinWorkflows)
+    const waiting = observe(f.first, () => f.first.pending('session')[0])
+    const original = f.first.startRun({
+      workflowId: workflowIdSchema.parse('wf-3'), workspaceRoot: f.workspace.root,
+    }, 'session', 'imported-tool', f.workspace.signal)
+    const upload = await waiting
+    await f.first.close()
+    const parked = await original
+    const { pendingHitl: _pending, ...rest } = parked
+    const runs = {
+      [parked.runId]: parked,
+      interrupted: { ...rest, runId: 'interrupted', parentToolCallId: 'other', status: 'running' },
+      queued: { ...rest, runId: 'queued', parentToolCallId: 'third', status: 'pending' },
+    }
+    const root = await mkdtemp(join(tmpdir(), 'modeling-import-run-'))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    const source = join(root, 'source')
+    const target = join(root, 'web')
+    const path = 'storages/modeling_workflow_runs.json'
+    await mkdir(join(source, 'storages'), { recursive: true })
+    await writeFile(join(source, path), JSON.stringify({
+      unit: { name: 'modeling_workflow_runs', version: 1 }, global: null, tables: { runs },
+    }))
+    await writeFile(join(source, 'storages/workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 3 },
+      global: { initialized: true, workspaceIds: ['w'], archivedSessionIds: [], pinnedSessionIds: [] },
+      tables: {
+        workspaces: { w: { title: 'W', sessionIds: ['session'], createdAt: 'start', updatedAt: 'end', defaultEnvironmentId: 'e' } },
+        environments: { e: { resources: [{ kind: 'dir', path: f.workspace.root }] } },
+      },
+    }))
+    const dir = join(source, 'sessions', '--' + f.workspace.root.replace(/[:\\/]+/g, '-').replace(/^-+/, '') + '--', 'session')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'session.v4.jsonl.zstd'), zstdCompressSync(JSON.stringify({
+      type: 'session', version: 4, id: 'session', cwd: f.workspace.root, createdAt: 1, delegationDepth: 0, isSeeded: false,
+    }) + '\n'))
+    await importWebHome(source, target)
+    const stored = z.object({ tables: z.object({ runs: z.record(z.string(), workflowRunCheckpointSchema) }) })
+      .parse(JSON.parse(await readFile(join(target, path), 'utf8')))
+    const rows = table<RunId, WorkflowRunCheckpoint>(record => workflowRunCheckpointSchema.parse(record))
+    for (const record of Object.values(stored.tables.runs)) await rows.put(record.runId, record)
+    const sent: string[] = []
+    function restart() {
+      const auth = new ModelingHitlAuthorization(f.workspace.projects)
+      const engine = new ModelingWorkflowEngine(rows, f.catalog, f.workspace.projects, auth, {
+        ...f.runtime,
+        async graphdb(operation, scope, token, context) {
+          const use = { operationScope: operation, repoId: scope.repoId, repoUrl: scope.repoUrl, runId: context.run.runId }
+          const dispatch = () => {
+            expect([...f.workspace.auditRows.values()].some(record =>
+              record.actor === 'root-session-user' && record.decision === 'approved' && record.scopeSummary === operation)).toBe(true)
+            sent.push(operation)
+            return Promise.resolve({ summary: 'done', artifactPaths: [] })
+          }
+          const result = await runAuthorizedGraphdb(auth, token, use, dispatch)
+          await expect(runAuthorizedGraphdb(auth, token, use, dispatch)).rejects.toThrow()
+          return result
+        },
+      }, { maxConcurrency: 3, maxRetries: 2 })
+      cleanup.push(() => engine.close())
+      return engine
+    }
+    const first = restart()
+    await first.restore()
+    expect(first.get(runIdSchema.parse('interrupted')).status).toBe('failed')
+    expect(first.get(runIdSchema.parse('queued')).status).toBe('failed')
+    expect(first.pending('session')).toEqual([upload])
+    expect(first.pending('other')).toEqual([])
+    expect(sent).toEqual([])
+    const inference = observe(first, () => first.pending('session').find(item => item.request.stagePath.endsWith('/authorize-inference')))
+    await first.resolveHitl({
+      runId: upload.runId, gateId: upload.request.gateId, decision: 'approved', confirmedScope: upload.request.scopeDetail,
+    })
+    const next = await inference
+    await first.close()
+    const second = restart()
+    await second.restore()
+    expect(sent).toEqual(['append-abox'])
+    expect(second.pending('session')).toEqual([next])
+    const settled = observe(second, () => second.get(next.runId).status === 'succeeded' ? true : undefined)
+    await second.resolveHitl({
+      runId: next.runId, gateId: next.request.gateId, decision: 'approved', confirmedScope: next.request.scopeDetail,
+    })
+    await settled
+    await second.close()
+    await restart().restore()
+    expect(sent).toEqual(['append-abox', 'run-inference'])
+  }, 20000)
 
   it('REG-05 limits ten batch items to three, isolates failure and retries only the failed item', async () => {
     let active = 0
@@ -744,8 +872,8 @@ describe('Phase 4 workflow execution', () => {
         if (context.values.ttlSnapshotId !== undefined) observedSnapshot = context.values.ttlSnapshotId
         return Promise.resolve({ summary: 'done', artifactPaths: [] })
       },
-      executeSkill(node, _context, onChild) {
-        void onChild('child-' + node.nodeId)
+      async executeSkill(node, _context, onChild) {
+        await onChild('child-' + node.nodeId)
         return Promise.resolve({
           summary: node.label, artifactPaths: [],
           ...(node.nodeId === 'ttl' ? { bindings: { ttlPath: 'output/abox.ttl' } } : {}),
@@ -845,8 +973,8 @@ describe('Phase 4 workflow execution', () => {
         observedScopes.push({ op: operation, repoUrl: scope.repoUrl, repoId: scope.repoId })
         return Promise.resolve({ summary: 'ok', artifactPaths: [] })
       },
-      executeSkill(node, context, onChild) {
-        void onChild('child-' + node.nodeId)
+      async executeSkill(node, context, onChild) {
+        await onChild('child-' + node.nodeId)
         if (node.nodeId === 'query') queryValues = context.values
         return Promise.resolve({
           summary: node.label, artifactPaths: [],

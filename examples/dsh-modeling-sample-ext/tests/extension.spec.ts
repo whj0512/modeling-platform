@@ -10,7 +10,7 @@ it('hot installs and removes the viewer, gate, workflow and dictionary twice', a
   const remove = vi.fn()
   const register = vi.fn((_spec: ModelingVisualizerSpec) => remove)
   const registerGateEvaluator = vi.fn(() => remove)
-  const registerWorkflowTemplate = vi.fn(() => remove)
+  const registerWorkflowTemplate = vi.fn((_template: { readonly definition: unknown }) => remove)
   ctx.reflect.provide('modelingWorkflows', { registerGateEvaluator, registerWorkflowTemplate })
   ctx.reflect.provide('modelingVisualizers', { register })
   ctx.reflect.provide('locale', { register: () => remove })
@@ -21,9 +21,7 @@ it('hot installs and removes the viewer, gate, workflow and dictionary twice', a
     expect(register.mock.calls[i]?.[0].match('report.json', { sampleReport: 'ok' })).toBe(true)
     expect(register.mock.calls[i]?.[0].match('requirements.json', {})).toBe(false)
     expect(registerGateEvaluator).toHaveBeenCalledWith('sample-success', expect.any(Function))
-    expect(registerWorkflowTemplate).toHaveBeenCalledWith(expect.objectContaining({
-      definition: expect.objectContaining({ workflowId: 'sample-review', status: 'published' }),
-    }))
+    expect(registerWorkflowTemplate.mock.calls[i]?.[0].definition).toMatchObject({ workflowId: 'sample-review', status: 'published' })
     await Promise.all([browser.dispose(), host.dispose()])
     expect(remove).toHaveBeenCalledTimes(4 * (i + 1))
   }
